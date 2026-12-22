@@ -392,9 +392,13 @@ def open_batch_profiler_dialog(
             creative_target = speculate_criteria.value
 
             stopping_traits = []
-            if stop_demo.value: stopping_traits.append("demographics")
-            if stop_build.value: stopping_traits.append("physical_build")
-            if stop_hair.value: stopping_traits.append("hair_and_face")
+            if stop_sex.value: stopping_traits.append("sex")
+            if stop_species.value: stopping_traits.append("species")
+            if stop_age.value: stopping_traits.append("age")
+            if stop_hair_color.value: stopping_traits.append("hair_color")
+            if stop_hair_style.value: stopping_traits.append("hair_style")
+            if stop_eye_color.value: stopping_traits.append("eye_color")
+            if stop_build.value: stopping_traits.append("build")
             if stop_marks.value: stopping_traits.append("distinguishing_marks")
 
             dialog.close()
@@ -579,9 +583,13 @@ def open_batch_profiler_dialog(
                         ui.label('Stop scanning a character as soon as selected traits are found:').classes('text-[10px] text-slate-400 mb-1')
                         
                         with ui.grid().classes('grid-cols-2 gap-2 w-full'):
-                            stop_demo = ui.checkbox('Demographics', value=True)
-                            stop_build = ui.checkbox('Physical Build', value=True)
-                            stop_hair = ui.checkbox('Hair & Face', value=False)
+                            stop_sex = ui.checkbox('Sex', value=True)
+                            stop_species = ui.checkbox('Species', value=False)
+                            stop_age = ui.checkbox('Age', value=True)
+                            stop_hair_color = ui.checkbox('Hair Colour', value=False)
+                            stop_hair_style = ui.checkbox('Hair Style', value=False)
+                            stop_eye_color = ui.checkbox('Eye Colour', value=False)
+                            stop_build = ui.checkbox('Build', value=True)
                             stop_marks = ui.checkbox('Distinguishing Marks', value=False)
 
                     run_creative_after_cb = ui.checkbox(
@@ -605,8 +613,8 @@ def open_batch_profiler_dialog(
 
                     speculate_criteria = ui.select(
                         options={
-                            "0": "Empty profiles only (0/4 traits)",
-                            "1": "Sparse profiles only (0 or 1/4 traits)",
+                            "0": f"Empty profiles only (0/{len(RENDERED_TRAIT_FIELDS)} traits)",
+                            "1": f"Sparse profiles only (0 or 1/{len(RENDERED_TRAIT_FIELDS)} traits)",
                             "all": "All unlocked characters"
                         },
                         value="0",

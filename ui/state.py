@@ -178,7 +178,7 @@ style_negative_prompt: str = "blurry, bad quality, text, watermark, photorealist
 style_test_prompts: List[Dict[str, Any]] = []
 style_test_images: List[Optional[str]] = []  # List of Base64-encoded strings or None
 style_test_seeds: List[int] = []
-style_test_role_mode: str = "current"  # current | variety | a role name
+style_test_role_mode: str = "variety"  # variety | current | a role name
 style_lock_samples: bool = False
 style_playground_loading: bool = False
 

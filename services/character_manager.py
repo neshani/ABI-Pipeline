@@ -586,28 +586,45 @@ def extract_json_from_text(text: str) -> Dict[str, Any]:
 
     return {}
 
+# The trait columns the batch profiler writes to (the new trait set), plus
+# the fields the speculative pass treats as required. ``species`` and
+# ``distinguishing_marks`` are optional: an ordinary human has no species
+# value, and marks are not always present.
+BATCH_TRAIT_FIELDS = ("sex", "species", "age", "hair_color", "hair_style",
+                      "eye_color", "build", "distinguishing_marks")
+BATCH_CORE_FIELDS = ("sex", "age", "hair_color", "hair_style", "eye_color",
+                     "build")
+# The old quartet minus distinguishing_marks (which still exists). Wiped with
+# the new fields so a cleared profile cannot fall back to its old description.
+_LEGACY_BATCH_FIELDS = ("demographics", "physical_build", "hair_and_face")
+
+
 def get_speculative_character_template() -> str:
     """Returns a creative system prompt instructing the LLM to act as a casting director when physical details are missing."""
     return (
         "You are an expert creative casting director and character concept designer. The target character, "
         "{character_name} (aka: {aliases}), lacks complete physical descriptions in the text.\n\n"
         "### YOUR TASK ###\n"
-        "Analyze the provided passage's context—their name, honorifics (Mr., Mrs., Miss, Dr., Sir), dialog tone, age cues, "
-        "and social role—to deduce their gender, approximate age, and stylistic vibe. Then, cast them with a "
-        "highly cohesive, fitting, and visually distinct physical appearance appropriate for their character role.\n\n"
+        "Analyze the provided passage's context - their name, honorifics (Mr., Mrs., Miss, Dr., Sir), dialog tone, "
+        "age cues, and social role - to deduce their gender, approximate age, and stylistic vibe. Then cast them "
+        "with a highly cohesive, fitting, and visually distinct physical appearance appropriate for their character role.\n\n"
         "Every character in this series must look highly distinct from one another. Do NOT use lazy filler clichés.\n\n"
-        "### TARGET SENTENCE SCHEMA ###\n"
-        "We inject your output into this exact template:\n"
-        "\"{character_name} (a {{demographics}}, {{hair_and_face}}, who is {{physical_build}}, and {{distinguishing_marks}})\"\n\n"
-        "Your JSON values must be short, lowercase grammatical fragments:\n"
-        "- 'demographics': Noun phrase defining their age and gender (do NOT use articles). E.g., 'elderly woman', 'young man'.\n"
-        "- 'hair_and_face': Physical descriptors of hair style, hair color, or facial structure starting with 'with'. Make it highly cohesive.\n"
-        "- 'physical_build': Physical height, stature, and body build.\n"
-        "- 'distinguishing_marks': Do NOT invent accessories, or jewelry.\n\n"
+        "Fill only the traits listed as unknown; keep everything already recorded.\n\n"
+        "### OUTPUT FIELDS ###\n"
+        "Return a single JSON object. Use short, lowercase phrases with no articles and no final punctuation:\n"
+        "- 'sex': \"male\" or \"female\"\n"
+        "- 'species': lowercase noun (e.g. \"human\", \"dwarf\"); null for an ordinary human\n"
+        "- 'age': one of \"child\", \"teen\", \"young\", \"adult\", \"middle-aged\", \"old\"\n"
+        "- 'hair_color': a colour word\n"
+        "- 'hair_style': how the hair is cut or worn\n"
+        "- 'eye_color': a colour word\n"
+        "- 'build': height and frame in a short phrase (e.g. \"tall and lean\", \"short and stocky\")\n"
+        "- 'distinguishing_marks': permanent visible detail only (scar, tattoo, eyepatch, glasses); otherwise null\n\n"
         "### CRITICAL RESTRICTIONS ###\n"
         "1. NO CLOTHING: Do not specify suits, jackets, raincoats, uniform details, or hats. Focus strictly on their body, face, and permanent physical features.\n"
         "2. NO GAZE/LOOK/EXPRESSION: Focus on concrete, paintable physical features only.\n"
-        "3. Output MUST be a single, valid JSON block. No commentary.\n\n"
+        "3. NO INVENTED ACCESSORIES OR JEWELRY.\n"
+        "4. Output MUST be a single, valid JSON object. No commentary.\n\n"
         "### CURRENT PROFILE STATE ###\n"
         "Currently recorded:\n"
         "{known_traits}\n"
@@ -615,9 +632,13 @@ def get_speculative_character_template() -> str:
         "{unknown_traits}\n\n"
         "### JSON TARGET SCHEMA ###\n"
         "{{\n"
-        "  \"demographics\": \"string\",\n"
-        "  \"hair_and_face\": \"string\",\n"
-        "  \"physical_build\": \"string\",\n"
+        "  \"sex\": \"male\" | \"female\" | null,\n"
+        "  \"species\": \"string\" | null,\n"
+        "  \"age\": \"child\" | \"teen\" | \"young\" | \"adult\" | \"middle-aged\" | \"old\" | null,\n"
+        "  \"hair_color\": \"string\" | null,\n"
+        "  \"hair_style\": \"string\" | null,\n"
+        "  \"eye_color\": \"string\" | null,\n"
+        "  \"build\": \"string\" | null,\n"
         "  \"distinguishing_marks\": \"string\" | null\n"
         "}}\n"
     )
@@ -628,14 +649,16 @@ def get_default_character_template() -> str:
     return (
         "You are a strict, objective AI character profiler. Extract physical features for {character_name} "
         "(aka: {aliases}) from the provided book passage.\n\n"
-        "### TARGET SENTENCE SCHEMA ###\n"
-        "We inject your output into this exact template:\n"
-        "\"{character_name} (a {{demographics}}, {{hair_and_face}}, who is {{physical_build}}, and {{distinguishing_marks}})\"\n\n"
-        "Your JSON values must be short, lowercase grammatical fragments:\n"
-        "- 'demographics': Noun phrase of age, race, gender (NO articles).\n"
-        "- 'hair_and_face': Prepositional phrase starting with 'with' describing hair, eyes, or facial features.\n"
-        "- 'physical_build': Height, posture, and build.\n"
-        "- 'distinguishing_marks': Permanent details only (tattoos, scars, glasses). Otherwise leave null.\n\n"
+        "### OUTPUT FIELDS ###\n"
+        "Return a single JSON object. Use short, lowercase phrases with no articles and no final punctuation:\n"
+        "- 'sex': \"male\" or \"female\"\n"
+        "- 'species': lowercase noun (e.g. \"human\", \"dwarf\"); null for an ordinary human\n"
+        "- 'age': one of \"child\", \"teen\", \"young\", \"adult\", \"middle-aged\", \"old\"\n"
+        "- 'hair_color': a colour word\n"
+        "- 'hair_style': how the hair is cut or worn\n"
+        "- 'eye_color': a colour word\n"
+        "- 'build': height and frame in a short phrase (e.g. \"tall and lean\", \"short and stocky\")\n"
+        "- 'distinguishing_marks': permanent details only (tattoos, scars, glasses); otherwise null\n\n"
         "### CRITICAL RESTRICTIONS (STRICTLY ENFORCED) ###\n"
         "1. NO CLOTHING: Do not extract suits, jackets, raincoats, hats, or attire.\n"
         "2. NO TRANSIENT GESTURES/EXPRESSIONS: Ignore voice, sounds, smiles, frowns, glances, or momentary physical movements.\n"
@@ -650,9 +673,13 @@ def get_default_character_template() -> str:
         "{unknown_traits}\n\n"
         "### JSON TARGET SCHEMA ###\n"
         "{{\n"
-        "  \"demographics\": \"string\" | null,\n"
-        "  \"hair_and_face\": \"string\" | null,\n"
-        "  \"physical_build\": \"string\" | null,\n"
+        "  \"sex\": \"male\" | \"female\" | null,\n"
+        "  \"species\": \"string\" | null,\n"
+        "  \"age\": \"child\" | \"teen\" | \"young\" | \"adult\" | \"middle-aged\" | \"old\" | null,\n"
+        "  \"hair_color\": \"string\" | null,\n"
+        "  \"hair_style\": \"string\" | null,\n"
+        "  \"eye_color\": \"string\" | null,\n"
+        "  \"build\": \"string\" | null,\n"
         "  \"distinguishing_marks\": \"string\" | null\n"
         "}}\n"
     )
@@ -712,6 +739,51 @@ def score_chunk_visual_relevance(text: str) -> int:
     return score
 
 
+def _apply_batch_fields(extracted: Dict[str, Any],
+                        state_checklist: Dict[str, Optional[str]],
+                        keys) -> None:
+    """Normalise one LLM reply and merge new values into the checklist.
+
+    Values go through the same sanitiser/vocabulary as every other extraction
+    path so the batch profiler cannot store a build or age the renderer cannot
+    use, and a separate ``height`` is folded into ``build``.
+    """
+    if not isinstance(extracted, dict):
+        return
+    keys = tuple(keys)
+    raw: Dict[str, str] = {}
+    for key in keys:
+        value = extracted.get(key)
+        if value is None:
+            continue
+        text = str(value).strip()
+        if not text or text.lower() in ("null", "none", "n/a"):
+            continue
+        raw[key] = text
+    if "build" in keys:
+        height = extracted.get("height")
+        if height is not None:
+            text = str(height).strip()
+            if text and text.lower() not in ("null", "none", "n/a"):
+                raw["height"] = text
+    if not raw:
+        return
+
+    from services import trait_vocab
+    from services.web_lookup import sanitise
+
+    cleaned = trait_vocab.normalise_traits(sanitise(raw))
+    for key in keys:
+        value = cleaned.get(key)
+        if not value:
+            continue
+        text = " ".join(str(value).split()).strip(" .,;")
+        if not text or trait_vocab.is_non_answer(text):
+            continue
+        if is_valid_permanent_trait(key, text, state_checklist.get(key)):
+            state_checklist[key] = text
+
+
 async def run_stateful_character_profiling(
     project_id: int, 
     character_id: int, 
@@ -727,6 +799,7 @@ async def run_stateful_character_profiling(
     """
     Executes profiling directly on a target CharacterTimelineEvent (representing a chronological state).
     Defaults to the nullable 'Base State' event if no event_id is supplied.
+    Writes the new trait fields (sex, species, age, hair/eye colour, build, marks).
     """
     llm_url = get_setting("llm_url", "http://127.0.0.1:11434")
     model_name = get_setting("llm_model", "local-model")
@@ -767,26 +840,17 @@ async def run_stateful_character_profiling(
                 session.refresh(db_event)
 
         if clear_existing:
-            db_event.demographics = None
-            db_event.physical_build = None
-            db_event.hair_and_face = None
-            db_event.distinguishing_marks = None
+            for field in BATCH_TRAIT_FIELDS + _LEGACY_BATCH_FIELDS:
+                setattr(db_event, field, None)
             db_event.visual_description = None
             session.add(db_event)
             session.commit()
             
-            state_checklist = {
-                "demographics": None,
-                "physical_build": None,
-                "hair_and_face": None,
-                "distinguishing_marks": None
-            }
+            state_checklist = {field: None for field in BATCH_TRAIT_FIELDS}
         else:
             state_checklist = {
-                "demographics": db_event.demographics,
-                "physical_build": db_event.physical_build,
-                "hair_and_face": db_event.hair_and_face,
-                "distinguishing_marks": db_event.distinguishing_marks
+                field: getattr(db_event, field, None)
+                for field in BATCH_TRAIT_FIELDS
             }
 
         aliases = session.exec(select(CharacterAlias).where(CharacterAlias.character_id == char.id)).all()
@@ -855,11 +919,8 @@ async def run_stateful_character_profiling(
             extracted_json = extract_json_from_text(raw_response)
 
             if extracted_json:
-                for key in state_checklist.keys():
-                    new_val = extracted_json.get(key)
-                    if new_val and str(new_val).strip() != "" and str(new_val).lower() != "null":
-                        if is_valid_permanent_trait(key, str(new_val), state_checklist[key]):
-                            state_checklist[key] = str(new_val).strip()
+                _apply_batch_fields(extracted_json, state_checklist,
+                                    BATCH_TRAIT_FIELDS)
 
             if progress_callback:
                 progress_callback(char.id, scanned_count, len(sampled_chunks), state_checklist)
@@ -871,8 +932,9 @@ async def run_stateful_character_profiling(
 
     # --- PHASE 2: CREATIVE SPECULATIVE CASTING PASS ---
     if speculate and not (is_cancelled_fn and is_cancelled_fn()):
-        core_fields = ["demographics", "physical_build", "hair_and_face"]
-        missing_fields = [f for f in core_fields if not state_checklist.get(f) or str(state_checklist.get(f)).strip() == ""]
+        missing_fields = [f for f in BATCH_CORE_FIELDS
+                          if not state_checklist.get(f)
+                          or str(state_checklist.get(f)).strip() == ""]
         
         if missing_fields:
             # Load user-configured speculative template from flat file (or fallback)
@@ -910,20 +972,11 @@ async def run_stateful_character_profiling(
                 extracted_json = extract_json_from_text(raw_response)
 
                 if extracted_json:
-                    for key in missing_fields:
-                        new_val = extracted_json.get(key)
-                        if new_val and str(new_val).strip() != "" and str(new_val).lower() != "null":
-                            if is_valid_permanent_trait(key, str(new_val), state_checklist[key]):
-                                state_checklist[key] = str(new_val).strip()
+                    _apply_batch_fields(extracted_json, state_checklist,
+                                        missing_fields)
 
                 if progress_callback:
                     progress_callback(char.id, len(sampled_chunks), len(sampled_chunks), state_checklist)
-
-                # Update internal checklist changes for timeline assignment
-                db_event.demographics = state_checklist["demographics"]
-                db_event.physical_build = state_checklist["physical_build"]
-                db_event.hair_and_face = state_checklist["hair_and_face"]
-                db_event.distinguishing_marks = state_checklist["distinguishing_marks"]
 
             except Exception as e:
                 print(f"[Profiler] Error during speculative casting call: {str(e)}")
@@ -942,10 +995,8 @@ async def run_stateful_character_profiling(
         char = session.get(Character, character_id)
 
         if db_event:
-            db_event.demographics = state_checklist["demographics"]
-            db_event.physical_build = state_checklist["physical_build"]
-            db_event.hair_and_face = state_checklist["hair_and_face"]
-            db_event.distinguishing_marks = state_checklist["distinguishing_marks"]
+            for field in BATCH_TRAIT_FIELDS:
+                setattr(db_event, field, state_checklist.get(field))
             
             if char and not char.locked:
                 initial_desc = compile_character_visual_prompt(
@@ -989,13 +1040,47 @@ def save_prompt_template_to_file(mode: str, value: str):
         print(f"[Templates] Failed to save {mode} template to {file_path}: {e}")
 
 
+_LEGACY_TEMPLATE_MARKERS = ('"demographics"', "'demographics'",
+                            '"hair_and_face"', "'hair_and_face'",
+                            '"physical_build"', "'physical_build'")
+
+
+def _is_legacy_profiler_template(text: str) -> bool:
+    """True for a batch template written for the retired four-field schema."""
+    return any(marker in (text or "") for marker in _LEGACY_TEMPLATE_MARKERS)
+
+
+def _default_character_template(mode: str) -> str:
+    return (get_default_character_template() if mode == "factual"
+            else get_speculative_character_template())
+
+
 def load_prompt_template_from_file(mode: str) -> str:
-    """Loads the template from a flat file, falling back to database setting then system default."""
+    """Loads the template from a flat file, falling back to database setting then system default.
+
+    A template saved for the retired four-field schema is upgraded to the new
+    trait-field default (the old text is kept beside it as
+    ``<mode>_template_legacy.txt``), because the profiler writes the new trait
+    columns and a legacy template would ask the model for fields it no longer
+    reads.
+    """
     file_path = get_template_file_path(mode)
+    default_text = _default_character_template(mode)
     if file_path.exists():
         try:
             with open(file_path, "r", encoding="utf-8") as f:
-                return f.read()
+                current = f.read()
+            if _is_legacy_profiler_template(current):
+                backup = file_path.with_name(file_path.stem + "_legacy" + file_path.suffix)
+                try:
+                    if not backup.exists():
+                        backup.write_text(current, encoding="utf-8")
+                except Exception:
+                    pass
+                save_prompt_template_to_file(mode, default_text)
+                print(f"[Templates] Upgraded legacy {mode} profiler template to new trait fields.")
+                return default_text
+            return current
         except Exception as e:
             print(f"[Templates] Failed to read {mode} template from {file_path}: {e}")
             
@@ -1003,15 +1088,14 @@ def load_prompt_template_from_file(mode: str) -> str:
     setting_key = "character_profiler_template" if mode == "factual" else "character_speculative_template"
     db_val = get_setting(setting_key, "")
     if db_val:
+        if _is_legacy_profiler_template(db_val):
+            db_val = default_text
         # Self-heal: Save database setting back to flat file for future access
         save_prompt_template_to_file(mode, db_val)
         return db_val
         
     # Final fallback to hardcoded system default
-    if mode == "factual":
-        return get_default_character_template()
-    else:
-        return get_speculative_character_template()
+    return default_text
 
 
 # --- the extracted trait set ------------------------------------------------

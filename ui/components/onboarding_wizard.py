@@ -921,7 +921,7 @@ class OnboardingWizard:
             with ui.row().classes('w-full gap-3'):
                 ui.input(
                     'ComfyUI Base Directory Path',
-                    placeholder='e.g., F:/AI/ComfyUI/ComfyUI'
+                    placeholder='e.g., C:/comfyUI/comfyUI'
                 ).bind_value(self.temp_settings, 'comfy_path').classes('flex-1')
                 
                 ui.input(

@@ -91,14 +91,20 @@ def check_dependencies(engine_name: str, device: str = "CPU") -> dict:
 
 def get_model_dir(engine_name: str) -> str:
     """Returns the local directory where the model is stored."""
-    folder = "parakeet" if "ONNX" in engine_name else "whisper"
+    name = engine_name or ""
+    folder = "parakeet" if "ONNX" in name else "whisper"
     return os.path.join(MODEL_STORAGE_DIR, folder)
 
 
 def check_model_downloaded(engine_name: str, device: str = "CPU") -> bool:
     """Checks if all necessary model weight files exist locally based on target hardware."""
-    model_dir = get_model_dir(engine_name)
-    if "ONNX" in engine_name:
+    name = engine_name or ""
+    # ABI-Subtitles is an external server and Text Only needs no local model;
+    # an empty/unset engine must not crash the settings status refresh.
+    if not name or name in ("ABI-Subtitles", "Text Only"):
+        return False
+    model_dir = get_model_dir(name)
+    if "ONNX" in name:
         # Parakeet v2 uses encoder-model.onnx for both CPU and CUDA inference
         return os.path.exists(os.path.join(model_dir, "encoder-model.onnx"))
     else:

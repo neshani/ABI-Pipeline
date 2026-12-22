@@ -142,6 +142,12 @@ def resolve_best_model_match(available_checkpoints: List[str], workflow_name: st
 
 def save_default_to_workflow(workflow_name: str, node_id: str, param_key: str, value: Any) -> bool:
     """Writes an updated input value directly back to the active ComfyUI workflow JSON file."""
+    # Save buttons are built when the panel renders, so their captured fallback
+    # value can be stale after a control changes. The live override is the
+    # user's current value and must win.
+    live_overrides = state.style_workflow_overrides.get(node_id, {}) or {}
+    if param_key in live_overrides:
+        value = live_overrides[param_key]
     # False and 0 are legitimate defaults (a switch that ships off); only blanks
     # and a missing workflow are refused.
     if not workflow_name or value is None or (isinstance(value, str) and not value.strip()):
@@ -2125,52 +2131,83 @@ def render_workflow_overrides_ui():
                             if isinstance(current_sampler, (list, dict)): current_sampler = "euler"
                             if isinstance(current_scheduler, (list, dict)): current_scheduler = "normal"
 
-                            ui.number(
-                                label="Steps",
-                                value=current_steps,
-                                min=1, max=150, step=1,
-                                on_change=lambda e, nid=node_id: update_override_state(nid, "steps", int(e.value) if e.value is not None else None)
-                            ).classes('w-full')
-                            ui.number(
-                                label="CFG Scale",
-                                value=current_cfg,
-                                min=0.0, max=30.0, step=0.1,
-                                on_change=lambda e, nid=node_id: update_override_state(nid, "cfg", e.value)
-                            ).classes('w-full')
-                            
+                            with ui.row().classes('w-full items-end gap-2'):
+                                ui.number(
+                                    label="Steps",
+                                    value=current_steps,
+                                    min=1, max=150, step=1,
+                                    on_change=lambda e, nid=node_id: update_override_state(nid, "steps", int(e.value) if e.value is not None else None)
+                                ).classes('flex-1')
+                                ui.button(
+                                    icon='save',
+                                    on_click=lambda nid=node_id, val=current_steps: save_default_to_workflow(state.style_selected_workflow, nid, "steps", val)
+                                ).props('flat round size=md').classes('text-blue-600 mb-1').tooltip("Save default steps to workflow file (.json)")
+
+                            with ui.row().classes('w-full items-end gap-2'):
+                                ui.number(
+                                    label="CFG Scale",
+                                    value=current_cfg,
+                                    min=0.0, max=30.0, step=0.1,
+                                    on_change=lambda e, nid=node_id: update_override_state(nid, "cfg", e.value)
+                                ).classes('flex-1')
+                                ui.button(
+                                    icon='save',
+                                    on_click=lambda nid=node_id, val=current_cfg: save_default_to_workflow(state.style_selected_workflow, nid, "cfg", val)
+                                ).props('flat round size=md').classes('text-blue-600 mb-1').tooltip("Save default CFG to workflow file (.json)")
+
                             # Sampler Dropdown with API lookup (Live filter enabled)
                             comfy_sampler_key = f"{node_id}:sampler_name"
                             if comfy_sampler_key in comfy_options_cache:
-                                ui.select(
-                                    options=comfy_options_cache[comfy_sampler_key],
-                                    value=current_sampler if current_sampler in comfy_options_cache[comfy_sampler_key] else None,
-                                    label="Sampler Name",
-                                    with_input=True,
-                                    on_change=lambda e, nid=node_id: (update_override_state(nid, "sampler_name", e.value), render_workflow_overrides_ui.refresh())
-                                ).classes('w-full')
+                                with ui.row().classes('w-full items-end gap-2'):
+                                    ui.select(
+                                        options=comfy_options_cache[comfy_sampler_key],
+                                        value=current_sampler if current_sampler in comfy_options_cache[comfy_sampler_key] else None,
+                                        label="Sampler Name",
+                                        with_input=True,
+                                        on_change=lambda e, nid=node_id: (update_override_state(nid, "sampler_name", e.value), render_workflow_overrides_ui.refresh())
+                                    ).classes('flex-1')
+                                    ui.button(
+                                        icon='save',
+                                        on_click=lambda nid=node_id, val=current_sampler: save_default_to_workflow(state.style_selected_workflow, nid, "sampler_name", val)
+                                    ).props('flat round size=md').classes('text-blue-600 mb-1').tooltip("Save default sampler name to workflow file (.json)")
                             else:
-                                ui.input(
-                                    label="Sampler Name",
-                                    value=current_sampler,
-                                    on_change=lambda e, nid=node_id: update_override_state(nid, "sampler_name", e.value)
-                                ).classes('w-full')
-                                
+                                with ui.row().classes('w-full items-end gap-2'):
+                                    ui.input(
+                                        label="Sampler Name",
+                                        value=current_sampler,
+                                        on_change=lambda e, nid=node_id: update_override_state(nid, "sampler_name", e.value)
+                                    ).classes('flex-1')
+                                    ui.button(
+                                        icon='save',
+                                        on_click=lambda nid=node_id, val=current_sampler: save_default_to_workflow(state.style_selected_workflow, nid, "sampler_name", val)
+                                    ).props('flat round size=md').classes('text-blue-600 mb-1').tooltip("Save default sampler name to workflow file (.json)")
+
                             # Scheduler Dropdown with API lookup (Live filter enabled)
                             comfy_scheduler_key = f"{node_id}:scheduler"
                             if comfy_scheduler_key in comfy_options_cache:
-                                ui.select(
-                                    options=comfy_options_cache[comfy_scheduler_key],
-                                    value=current_scheduler if current_scheduler in comfy_options_cache[comfy_scheduler_key] else None,
-                                    label="Scheduler",
-                                    with_input=True,
-                                    on_change=lambda e, nid=node_id: (update_override_state(nid, "scheduler", e.value), render_workflow_overrides_ui.refresh())
-                                ).classes('w-full')
+                                with ui.row().classes('w-full items-end gap-2'):
+                                    ui.select(
+                                        options=comfy_options_cache[comfy_scheduler_key],
+                                        value=current_scheduler if current_scheduler in comfy_options_cache[comfy_scheduler_key] else None,
+                                        label="Scheduler",
+                                        with_input=True,
+                                        on_change=lambda e, nid=node_id: (update_override_state(nid, "scheduler", e.value), render_workflow_overrides_ui.refresh())
+                                    ).classes('flex-1')
+                                    ui.button(
+                                        icon='save',
+                                        on_click=lambda nid=node_id, val=current_scheduler: save_default_to_workflow(state.style_selected_workflow, nid, "scheduler", val)
+                                    ).props('flat round size=md').classes('text-blue-600 mb-1').tooltip("Save default scheduler to workflow file (.json)")
                             else:
-                                ui.input(
-                                    label="Scheduler",
-                                    value=current_scheduler,
-                                    on_change=lambda e, nid=node_id: update_override_state(nid, "scheduler", e.value)
-                                ).classes('w-full')
+                                with ui.row().classes('w-full items-end gap-2'):
+                                    ui.input(
+                                        label="Scheduler",
+                                        value=current_scheduler,
+                                        on_change=lambda e, nid=node_id: update_override_state(nid, "scheduler", e.value)
+                                    ).classes('flex-1')
+                                    ui.button(
+                                        icon='save',
+                                        on_click=lambda nid=node_id, val=current_scheduler: save_default_to_workflow(state.style_selected_workflow, nid, "scheduler", val)
+                                    ).props('flat round size=md').classes('text-blue-600 mb-1').tooltip("Save default scheduler to workflow file (.json)")
 
                         elif node_type == "basic_scheduler":
                             current_steps = state.style_workflow_overrides.get(node_id, {}).get("steps", params["steps"])
@@ -2291,18 +2328,28 @@ def render_workflow_overrides_ui():
                             if isinstance(current_width, (list, dict)): current_width = 512
                             if isinstance(current_height, (list, dict)): current_height = 512
 
-                            ui.number(
-                                label="Width",
-                                value=current_width,
-                                min=128, max=4096, step=64,
-                                on_change=lambda e, nid=node_id: update_override_state(nid, "width", int(e.value) if e.value is not None else None)
-                            ).classes('w-full')
-                            ui.number(
-                                label="Height",
-                                value=current_height,
-                                min=128, max=4096, step=64,
-                                on_change=lambda e, nid=node_id: update_override_state(nid, "height", int(e.value) if e.value is not None else None)
-                            ).classes('w-full')
+                            with ui.row().classes('w-full items-end gap-2'):
+                                ui.number(
+                                    label="Width",
+                                    value=current_width,
+                                    min=128, max=4096, step=64,
+                                    on_change=lambda e, nid=node_id: update_override_state(nid, "width", int(e.value) if e.value is not None else None)
+                                ).classes('flex-1')
+                                ui.button(
+                                    icon='save',
+                                    on_click=lambda nid=node_id, val=current_width: save_default_to_workflow(state.style_selected_workflow, nid, "width", val)
+                                ).props('flat round size=md').classes('text-blue-600 mb-1').tooltip("Save default width to workflow file (.json)")
+                            with ui.row().classes('w-full items-end gap-2'):
+                                ui.number(
+                                    label="Height",
+                                    value=current_height,
+                                    min=128, max=4096, step=64,
+                                    on_change=lambda e, nid=node_id: update_override_state(nid, "height", int(e.value) if e.value is not None else None)
+                                ).classes('flex-1')
+                                ui.button(
+                                    icon='save',
+                                    on_click=lambda nid=node_id, val=current_height: save_default_to_workflow(state.style_selected_workflow, nid, "height", val)
+                                ).props('flat round size=md').classes('text-blue-600 mb-1').tooltip("Save default height to workflow file (.json)")
                             
                         elif node_type == "resolution_selector":
                             current_ratio = state.style_workflow_overrides.get(node_id, {}).get("aspect_ratio", params["aspect_ratio"])
@@ -2435,6 +2482,12 @@ def render_workflow_overrides_ui():
                                     on_change=lambda e, nid=node_id: update_override_state(nid, "start_percent", e.value)
                                 ).classes('flex-1')
 
+                                ui.button(
+                                    icon='save',
+                                    on_click=lambda nid=node_id, val=current_start: save_default_to_workflow(state.style_selected_workflow, nid, "start_percent", val)
+                                ).props('flat round size=md').classes('text-blue-600 mb-1').tooltip("Save default start percent to workflow file (.json)")
+
+                            with ui.row().classes('w-full items-end gap-2'):
                                 ui.number(
                                     label="End Percent",
                                     value=current_end,
@@ -2528,12 +2581,17 @@ def render_workflow_overrides_ui():
                                             on_click=lambda: add_triggers_to_suffix()
                                         ).props('flat dense').classes('text-blue-600').tooltip("Insert trigger words into the Style Prompt Suffix")
                                         
-                            ui.number(
-                                label="Strength",
-                                value=current_strength_model,
-                                min=0.0, max=2.0, step=0.1,
-                                on_change=lambda e, nid=node_id: update_override_state(nid, "strength_model", e.value)
-                            ).classes('w-full')
+                            with ui.row().classes('w-full items-end gap-2'):
+                                ui.number(
+                                    label="Strength",
+                                    value=current_strength_model,
+                                    min=0.0, max=2.0, step=0.1,
+                                    on_change=lambda e, nid=node_id: update_override_state(nid, "strength_model", e.value)
+                                ).classes('flex-1')
+                                ui.button(
+                                    icon='save',
+                                    on_click=lambda nid=node_id, val=current_strength_model: save_default_to_workflow(state.style_selected_workflow, nid, "strength_model", val)
+                                ).props('flat round size=md').classes('text-blue-600 mb-1').tooltip("Save default LoRA strength to workflow file (.json)")
 
                         elif node_type == "model_loader":
                             param_key = params.get("model_param_key", "ckpt_name")
@@ -2762,7 +2820,7 @@ def render_role_mode_select(project_name: str):
         options[role] = f"All {ROLE_LABELS.get(role, role)}"
 
     if state.style_test_role_mode not in options:
-        state.style_test_role_mode = "current"
+        state.style_test_role_mode = "variety"
 
     ui.select(
         options=options,

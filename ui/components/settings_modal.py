@@ -88,7 +88,7 @@ class SettingsModal:
 
     def _compute_statuses(self) -> tuple:
         """Probes the chosen engine. No UI calls, so it is safe in a worker thread."""
-        engine = self.settings.get("stt_engine", "ABI-Subtitles")
+        engine = self._stt_engine()
         device = self.settings.get("stt_device", "GPU/CUDA")
 
         if engine == "ABI-Subtitles":
@@ -96,7 +96,17 @@ class SettingsModal:
             client = SubtitlesClient(self.settings.get("subtitles_server_url", "http://127.0.0.1:5050"))
             online = client.is_alive()
             return online, {"status": True, "missing": []}, online
+        if engine == "Text Only":
+            return None, {"status": True, "missing": []}, True
         return None, check_dependencies(engine, device), check_model_downloaded(engine, device)
+
+    def _stt_engine(self) -> str:
+        """Selected engine, defaulting unset/None to ABI-Subtitles.
+
+        The wizard can leave ``stt_engine`` as "Text Only" (or a radio with a
+        missing option can blank it); every status path must handle both.
+        """
+        return self.settings.get("stt_engine") or "ABI-Subtitles"
 
     def _apply_statuses(self, online, dep_status, model_status) -> None:
         if online is not None:
@@ -121,9 +131,12 @@ class SettingsModal:
         the server is stopped - which is the normal state whenever no
         transcription is running - so it is only made on demand.
         """
-        engine = self.settings.get("stt_engine", "ABI-Subtitles")
+        engine = self._stt_engine()
 
-        if engine != "ABI-Subtitles":
+        if engine == "Text Only":
+            self.dep_status = {"status": True, "missing": []}
+            self.model_status = True
+        elif engine != "ABI-Subtitles":
             device = self.settings.get("stt_device", "GPU/CUDA")
             self.dep_status = check_dependencies(engine, device)
             self.model_status = check_model_downloaded(engine, device)
@@ -138,7 +151,7 @@ class SettingsModal:
 
     def update_ui_elements(self) -> None:
         """Refresh individual UI elements depending on the status values."""
-        engine = self.settings.get("stt_engine", "ABI-Subtitles")
+        engine = self._stt_engine()
         
         if engine == "ABI-Subtitles":
             if self.subtitles_online is None:
@@ -153,7 +166,7 @@ class SettingsModal:
             if self.subtitles_online:
                 self.dep_label.set_text("✓ ABI-Subtitles Server is ONLINE and reachable.")
                 self.dep_label.classes('text-emerald-600', remove='text-rose-500 text-slate-500')
-                self.model_label.set_text("✓ DirectML inference engine active (~180x realtime).")
+                self.model_label.set_text("✓ DirectML inference engine active (~140x realtime).")
                 self.model_label.classes('text-emerald-600', remove='text-rose-500 text-slate-500')
                 self.action_btn.set_text("Server Connected")
                 self.action_btn.disable()
@@ -167,6 +180,16 @@ class SettingsModal:
                 self.action_btn.set_text("Refresh Connection")
                 self.action_btn.enable()
                 self.action_btn.classes('bg-blue-600', remove='bg-emerald-600 bg-amber-600')
+            return
+
+        if engine == "Text Only":
+            self.dep_label.set_text("✓ Transcription skipped (Text / EPUB imports only).")
+            self.dep_label.classes('text-emerald-600', remove='text-rose-500 text-slate-500')
+            self.model_label.set_text("No local speech-to-text engine or model needed.")
+            self.model_label.classes('text-slate-500', remove='text-emerald-600 text-rose-500')
+            self.action_btn.set_text("No Engine Required")
+            self.action_btn.disable()
+            self.action_btn.classes('bg-emerald-600', remove='bg-blue-600 bg-amber-600')
             return
 
         # Fallback for Python-managed engines (Parakeet ONNX / Faster-Whisper)
@@ -197,8 +220,12 @@ class SettingsModal:
 
     async def execute_installation_pipeline(self) -> None:
         """Background process that installs dependencies and downloads models or tests connection."""
-        engine = self.settings.get("stt_engine", "ABI-Subtitles")
-        
+        engine = self._stt_engine()
+
+        if engine == "Text Only":
+            self.update_installation_statuses()
+            return
+
         if engine == "ABI-Subtitles":
             self.update_installation_statuses()
             if self.subtitles_online:
@@ -621,14 +648,15 @@ class SettingsModal:
                         ui.label('STT Engine').classes('text-xs font-bold text-slate-500')
                         self.engine_radio = ui.radio(
                             options={
-                                'ABI-Subtitles': 'ABI-Subtitles (Recommended - ~180x DirectML)',
+                                'ABI-Subtitles': 'ABI-Subtitles (Recommended - ~140x DirectML)',
                                 'Parakeet ONNX': 'Parakeet ONNX (Python Local - ~65x)',
-                                'Whisper': 'Faster-Whisper (Python Local - ~38x)'
+                                'Whisper': 'Faster-Whisper (Python Local - ~38x)',
+                                'Text Only': 'Skip Transcription (Text / EPUB only)'
                             }
                         ).bind_value(self.settings, 'stt_engine').on_value_change(self.update_installation_statuses).classes('w-full text-sm')
                         
                         with ui.column().classes('bg-slate-50 p-3 rounded-lg border border-slate-100 mt-1 gap-1.5 text-[11px] text-slate-600 leading-normal'):
-                            ui.label('• ABI-Subtitles: External DirectML server with asynchronous queue. 160x–190x speed. Transcribes a 20-hour audiobook in ~6 minutes. Zero Python VRAM footprint.').classes('font-medium')
+                            ui.label('• ABI-Subtitles: External DirectML server with asynchronous queue. ~140x speed. Transcribes a 20-hour audiobook in ~9 minutes. Zero Python VRAM footprint.').classes('font-medium')
                             ui.label('• Parakeet ONNX: Python in-process ONNX runtime engine. Transcribes a 20-hour audiobook in ~18 minutes on GPU.').classes('font-medium')
                             ui.label('• Faster-Whisper: Sequential Whisper engine. Transcribes a 20-hour audiobook in ~35 minutes on GPU.').classes('font-medium')
 
@@ -646,7 +674,7 @@ class SettingsModal:
 
                     # Hardware Target Selector (for in-process Python engines)
                     with ui.column().classes('w-full gap-1 border-t pt-3') \
-                            .bind_visibility_from(self.settings, 'stt_engine', backward=lambda e: e != 'ABI-Subtitles'):
+                            .bind_visibility_from(self.settings, 'stt_engine', backward=lambda e: e not in ('ABI-Subtitles', 'Text Only')):
                         ui.label('STT Device / Hardware Target').classes('text-xs font-bold text-slate-500')
                         self.device_radio = ui.radio(
                             options={
@@ -663,7 +691,7 @@ class SettingsModal:
                     self.progress_bar = ui.linear_progress(value=0.0).classes('w-full')
 
                     with ui.column().classes('w-full') \
-                            .bind_visibility_from(self.settings, 'stt_engine', backward=lambda e: e != 'ABI-Subtitles'):
+                            .bind_visibility_from(self.settings, 'stt_engine', backward=lambda e: e not in ('ABI-Subtitles', 'Text Only')):
                         ui.label('Installation Console Output').classes('text-xs font-bold text-slate-500 mt-2')
                         self.terminal_log = ui.log().classes('h-36 w-full bg-slate-950 p-2 text-emerald-400 font-mono text-[10px] rounded-lg')
                               
