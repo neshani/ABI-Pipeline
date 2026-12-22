@@ -16,11 +16,16 @@ def init_db():
     ``create_all()`` only creates tables that are absent -- it will not rename a
     column on a database that already exists, which is the case for anyone
     upgrading the app. Retired column names are renamed by ``apply_migrations``.
+    An existing database is backed up before any schema change is applied.
     """
+    from .migrations import apply_migrations, backup_database, pending_changes
+    if os.path.exists(DATABASE_FILE) and os.path.getsize(DATABASE_FILE) > 0:
+        if pending_changes(engine):
+            backup = backup_database(DATABASE_FILE)
+            print(f"[Migrations] Database backup written to {backup}")
     SQLModel.metadata.create_all(engine)
-    from .migrations import apply_migrations
     for change in apply_migrations(engine):
-        print(f"[Migrations] renamed column: {change}")
+        print(f"[Migrations] applied: {change}")
 
 def get_setting(key: str, default=None, session: Optional[Session] = None):
     """Retrieves a setting by key. Automatically parses JSON strings into Python dicts/lists."""

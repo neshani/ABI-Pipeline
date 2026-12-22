@@ -20,6 +20,10 @@ Retired names:
         Historic naming called the image unit a "scene". It is a shot.
 """
 
+import os
+import sqlite3
+import time
+
 from sqlalchemy.exc import SQLAlchemyError
 
 # (table, retired_column, current_column)
@@ -57,6 +61,9 @@ COLUMN_ADDS = [
     ("charactertimelineevent", "source", "TEXT"),
     ("character", "pinned_traits", "TEXT"),
     ("book", "is_side_story", "BOOLEAN DEFAULT 0"),
+    ("book", "book_order", "INTEGER"),
+    ("book", "author", "TEXT"),
+    ("book", "display_title", "TEXT"),
 ]
 
 
@@ -103,6 +110,66 @@ def _rename_indexes(conn) -> list:
         conn.exec_driver_sql(row[0].replace(old, new, 1))
         applied.append(f"index {old} -> {new}")
     return applied
+
+
+def pending_changes(engine) -> list:
+    """Changes ``apply_migrations`` would make right now, without modifying the DB."""
+    changes = []
+    try:
+        with engine.connect() as conn:
+            for table, retired, current in COLUMN_RENAMES:
+                if not _table_exists(conn, table):
+                    continue
+                cols = _columns(conn, table)
+                if retired in cols and current not in cols:
+                    changes.append(f"{table}.{retired} -> {current}")
+            for table, column, _sql_type in COLUMN_ADDS:
+                if not _table_exists(conn, table):
+                    continue
+                if column not in _columns(conn, table):
+                    changes.append(f"{table}.{column} added")
+            for old, new in INDEX_RENAMES:
+                row = conn.exec_driver_sql(
+                    "SELECT 1 FROM sqlite_master WHERE type='index' AND name = ?", (old,)
+                ).fetchone()
+                if not row:
+                    continue
+                if not conn.exec_driver_sql(
+                    "SELECT 1 FROM sqlite_master WHERE type='index' AND name = ?", (new,)
+                ).fetchone():
+                    changes.append(f"index {old} -> {new}")
+    except SQLAlchemyError:
+        return []
+    return changes
+
+
+def backup_database(db_file) -> str:
+    """Write a consistent copy beside ``db_file`` before schema migrations.
+
+    Named like the repo's manual backups (``abi_pipeline.db.pre_migration_<ts>``)
+    and covered by the ``abi_pipeline.db.pre_*`` gitignore rule. Uses SQLite's
+    online backup API so the copy is consistent even if journal mode is WAL.
+    Returns the backup path, or ``""`` when there is no database file.
+    """
+    src = os.fspath(db_file)
+    if not os.path.exists(src):
+        return ""
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    dest = f"{src}.pre_migration_{stamp}"
+    suffix = 2
+    while os.path.exists(dest):
+        dest = f"{src}.pre_migration_{stamp}_{suffix}"
+        suffix += 1
+    source = sqlite3.connect(src)
+    try:
+        target = sqlite3.connect(dest)
+        try:
+            source.backup(target)
+        finally:
+            target.close()
+    finally:
+        source.close()
+    return dest
 
 
 def apply_migrations(engine) -> list:

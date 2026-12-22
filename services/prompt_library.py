@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from database.connection import get_setting, set_setting
+from services.prompt_defaults import DEFAULT_PROMPTS
 
 LIB_DIR = Path("./prompt_templates/shot_roles")
 _SHARED = "shared.txt"
@@ -75,11 +76,29 @@ _SHOT_TO_ROLE = {"WIDE": "wide", "CHARACTER": "character", "INSERT": "insert"}
 
 
 def lib_dir() -> Path:
+    ensure_default_prompts()
     return LIB_DIR
 
 
+def ensure_default_prompts() -> List[str]:
+    """Write missing base slot files from code defaults. Never overwrites.
+
+    ``prompt_templates/`` is user-owned and gitignored, so neither a fresh
+    clone nor an upgraded user has these files on disk. Seeding on demand keeps
+    the library complete without ever touching a prompt the user has edited.
+    """
+    LIB_DIR.mkdir(parents=True, exist_ok=True)
+    created: List[str] = []
+    for slot, text in DEFAULT_PROMPTS.items():
+        path = LIB_DIR / f"{slot}.txt"
+        if not path.exists():
+            path.write_text(text, encoding="utf-8")
+            created.append(slot)
+    return created
+
+
 def _read(path: Path) -> str:
-    return path.read_text(encoding="utf-8") if path.exists() else ""
+    return path.read_text(encoding="utf-8")
 
 
 def shared_text(variant: Optional[str] = None) -> str:
@@ -104,8 +123,7 @@ def list_variants(role: str) -> List[str]:
 
     The base variant (``<role>``) is always present and always first.
     """
-    if not LIB_DIR.exists():
-        return [role]
+    ensure_default_prompts()
     stems = {p.stem for p in LIB_DIR.glob(f"{role}*.txt")
              if p.stem == role or p.stem.startswith(role + "_")}
     stems.add(role)
@@ -113,12 +131,34 @@ def list_variants(role: str) -> List[str]:
 
 
 def read_variant(role: str, variant: Optional[str] = None) -> str:
-    return _read(LIB_DIR / f"{variant or role}.txt")
+    """Read a variant file, seeding the base slots first.
+
+    A missing variant is an error rather than an empty string: an empty
+    ``shared`` block or role fragment silently sends a blank (or malformed)
+    prompt to the model, which looks like bad generations instead of a missing
+    file.
+    """
+    ensure_default_prompts()
+    stem = variant or role
+    path = LIB_DIR / f"{stem}.txt"
+    if not path.exists():
+        raise FileNotFoundError(
+            f"Prompt file missing: {path}. "
+            f"Select the base variant '{role}' or create '{stem}' in Prompt Lab.")
+    return _read(path)
 
 
 def get_active_variant(role: str) -> str:
-    """Active variant stem for a role; defaults to the base variant."""
-    return get_setting(_SETTING_ACTIVE.format(role=role), role)
+    """Active variant stem for a role; defaults to the base variant.
+
+    A stored setting can outlive the file it names (a variant was deleted, or
+    the setting came from another machine). Fall back to the base slot rather
+    than failing every prompt generation with a missing-file error.
+    """
+    variant = get_setting(_SETTING_ACTIVE.format(role=role), role)
+    if variant not in list_variants(role):
+        return role
+    return variant
 
 
 def set_active_variant(role: str, variant: str) -> None:

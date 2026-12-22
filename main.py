@@ -365,6 +365,7 @@ def select_project(project_id: int):
     # is usable immediately; the disk re-audit runs in a worker and rebuilds the
     # panels when it is done (``audit_project_async``).
     header_controls.refresh()
+    project_tools_menu_items.refresh()
     main_layout.refresh()
     asyncio.create_task(audit_project_async(project_id))
 
@@ -421,6 +422,7 @@ def select_book_from_portal(project_id: int, book_id: int):
     state.active_log_widget = None
     ui.run_javascript('window.scrollTo(0, 0)')
     header_controls.refresh()
+    project_tools_menu_items.refresh()
     main_layout.refresh()
 
     # Same paint-then-audit order as ``select_project``.
@@ -436,6 +438,7 @@ def exit_to_portal():
     state.active_log_widget = None
     state.stop_after_current_book = False  # Reset book-by-book stop behavior
     header_controls.refresh()
+    project_tools_menu_items.refresh()
     main_layout.refresh()
 
 def open_tool(tool_name: str):
@@ -445,6 +448,7 @@ def open_tool(tool_name: str):
     state.active_book_id = None
     state.active_tool = tool_name
     header_controls.refresh()
+    project_tools_menu_items.refresh()
     main_layout.refresh()
 
 def refresh_dashboard():
@@ -2096,6 +2100,87 @@ with ui.dialog() as clear_comfy_dialog, ui.card().classes('w-full max-w-md p-6 r
         ).classes('bg-rose-600 text-white font-semibold')
 
 
+# --- Project duplication -----------------------------------------------------
+# A duplicate is an independent project, not a "version": prompts, characters,
+# approvals and settings come along, rendered images do not. That is what lets a
+# finished series be rendered a second time in another style without either set
+# being able to overwrite the other. The work lives in services/project_duplicator.py.
+
+def open_duplicate_project_dialog():
+    project_id = state.active_project_id
+    if project_id is None:
+        ui.notify("Open a project first - duplication copies the project you are in.", type="info")
+        return
+    with Session(engine) as session:
+        project = session.get(Project, project_id)
+    if not project:
+        ui.notify("The active project no longer exists.", type="negative")
+        return
+    duplicate_source_label.set_text(
+        f"Copy of '{project.name}'. Prompts, shot plans, characters and settings come along; "
+        f"rendered images and illumination packs do not."
+    )
+    duplicate_name_input.value = f"{project.name} (copy)"
+    duplicate_error_label.set_text("")
+    duplicate_project_dialog.open()
+
+
+async def start_project_duplication():
+    from services.project_duplicator import duplicate_project
+
+    project_id = state.active_project_id
+    if project_id is None:
+        duplicate_project_dialog.close()
+        return
+
+    duplicate_error_label.set_text("")
+    duplicate_confirm_button.disable()
+    duplicate_confirm_button.set_text("Copying...")
+    try:
+        stats = await asyncio.to_thread(
+            duplicate_project, project_id, duplicate_name_input.value, state.add_console_log)
+    except ValueError as exc:
+        duplicate_error_label.set_text(str(exc))
+        return
+    except Exception as exc:
+        duplicate_error_label.set_text(f"Duplication failed: {exc}")
+        return
+    finally:
+        duplicate_confirm_button.enable()
+        duplicate_confirm_button.set_text("Duplicate")
+
+    duplicate_project_dialog.close()
+    if stats.get("cast_warning"):
+        ui.notify(
+            f"Created '{stats['name']}', but its cast could not be rebuilt from "
+            f"characters.json: {stats['cast_warning']}",
+            type="warning", close_button=True, timeout=10.0,
+        )
+    else:
+        ui.notify(
+            f"Created '{stats['name']}' with {stats['books']} volume(s). "
+            f"Open it, set its style, then render - every prompt starts unapproved.",
+            type="positive", close_button=True, timeout=8.0,
+        )
+    refresh_dashboard()
+
+
+with ui.dialog() as duplicate_project_dialog, ui.card().classes('w-full max-w-lg p-6 rounded-xl'):
+    ui.label('Duplicate Project').classes('text-xl font-bold text-slate-800 mb-2')
+    duplicate_source_label = ui.label('').classes('text-sm text-slate-500 mb-3')
+    duplicate_name_input = ui.input(label='New project name').props('outlined dense').classes('w-full')
+    ui.label(
+        'Prompts, shot plans, characters, timeline state and settings are copied. '
+        'Rendered images, image backups and illumination packs are not, and every '
+        'copied prompt starts unapproved.'
+    ).classes('text-xs text-slate-500 mt-3')
+    duplicate_error_label = ui.label('').classes('text-xs text-rose-600 mt-2')
+    with ui.row().classes('w-full justify-end gap-3 mt-2'):
+        ui.button('Cancel', on_click=duplicate_project_dialog.close).props('flat color=slate')
+        duplicate_confirm_button = ui.button('Duplicate', on_click=start_project_duplication) \
+            .classes('bg-emerald-600 text-white font-semibold')
+
+
 async def free_all_memory():
     """Unloads model weights and clears memory caches from ComfyUI and active LLM providers asynchronously to prevent UI freeze."""
     ui.notify("Dispatching VRAM/RAM clearance commands...", type="info")
@@ -2319,6 +2404,17 @@ with ui.header(elevated=False).classes('bg-slate-800 text-white px-6 py-4 justif
         # GPU Telemetry Indicator Widget
         gpu_telemetry_widget()
 
+        @ui.refreshable
+        def project_tools_menu_items():
+            """Tools that act on the open project; nothing to show on the chooser."""
+            if state.active_project_id is None:
+                return
+            with Session(engine) as session:
+                project = session.get(Project, state.active_project_id)
+            if not project:
+                return
+            ui.menu_item(f"Duplicate '{project.name}'...", on_click=open_duplicate_project_dialog)
+
         with ui.button(icon='construction', color='slate-600') as tools_btn:
             tools_btn.classes('text-white text-sm capitalize rounded-lg')
             with ui.menu() as menu:
@@ -2327,6 +2423,7 @@ with ui.header(elevated=False).classes('bg-slate-800 text-white px-6 py-4 justif
                 ui.menu_item('Rerun Setup Wizard', on_click=onboarding_wizard.open)
                 ui.menu_item('Clear Comfy Outputs (abi_*)', on_click=clear_comfy_dialog.open) \
                     .bind_visibility_from(app_settings, 'comfy_path', backward=lambda val: bool(val and val.strip()))
+                project_tools_menu_items()
                 ui.separator()
                 ui.menu_item('Quit App', on_click=quit_app)
         ui.button(icon='settings', on_click=lambda: settings_modal.open()).props('flat round color=white')
