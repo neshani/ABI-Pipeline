@@ -24,22 +24,37 @@ cancelled_projects = set()
 # setting (30, from the Whisper path) made the Parakeet encoder allocate past
 # 24 GB and spill into shared GPU memory. Cap it for the ONNX path.
 ONNX_MAX_BATCH_SIZE = 8
-# Encoder attention memory grows with chunk duration squared, and the CUDA
-# arena never shrinks once it has grown. Silence-only cutting can leave very
-# long chunks when a recording has no quiet gaps, so cap chunk duration too.
-ONNX_BASE_CHUNK_S = 60.0
-ONNX_MAX_CHUNK_S = 75.0
+# ONNX Runtime's CUDA arena never shrinks, and with kSameAsRequested every new
+# batch shape fragments it further - real chapters have slightly different
+# chunk lengths each time, so memory crept up chapter by chapter. Every encoder
+# input is therefore padded or capped to this exact duration, and each batch is
+# padded to ONNX_MAX_BATCH_SIZE items, so the arena reaches a steady state on
+# the first batch and stays there.
+ONNX_CHUNK_S = 60.0
+# Cuts are placed at the first silence after this many seconds, with a hard cap
+# at ONNX_CHUNK_S so no chunk can exceed the fixed encoder input length.
+ONNX_SILENCE_TARGET_S = 45.0
 
 
-def _effective_batch_size(longest_chunk_s: float, configured: int) -> int:
-    """Shrink the ONNX batch when the longest chunk exceeds the ~60s baseline."""
-    longest = max(longest_chunk_s, ONNX_BASE_CHUNK_S)
-    scale = (ONNX_BASE_CHUNK_S / longest) ** 2
-    return max(1, min(configured, int(configured * scale)))
+def _load_padded_chunk(path: str, samples_per_chunk: int) -> "np.ndarray":
+    """Load a 16kHz mono chunk as float32 padded/truncated to exactly samples_per_chunk."""
+    import numpy as np
+    import soundfile as sf
+
+    data, sr = sf.read(path, dtype="float32")
+    if data.ndim > 1:
+        data = data.mean(axis=1)
+    if sr != 16000:
+        raise RuntimeError(f"Chunk sample rate {sr} != 16000 for {path}")
+    if data.shape[0] >= samples_per_chunk:
+        return np.ascontiguousarray(data[:samples_per_chunk])
+    out = np.zeros(samples_per_chunk, dtype=np.float32)
+    out[:data.shape[0]] = data
+    return out
 
 
 def _split_oversize_chunks(audio_path: Path, cuts: list[float]) -> list[float]:
-    """Split silence-defined segments longer than ONNX_MAX_CHUNK_S at their quietest point."""
+    """Split segments longer than ONNX_CHUNK_S at their quietest point."""
     if len(cuts) < 2:
         return cuts
     try:
@@ -57,9 +72,9 @@ def _split_oversize_chunks(audio_path: Path, cuts: list[float]) -> list[float]:
     refined = [cuts[0]]
     for start, end in zip(cuts, cuts[1:]):
         cursor = start
-        while end - cursor > ONNX_MAX_CHUNK_S:
-            lo_t = cursor + max(1.0, ONNX_BASE_CHUNK_S - 20.0)
-            hi_t = min(cursor + ONNX_MAX_CHUNK_S, end - 1.0)
+        while end - cursor > ONNX_CHUNK_S:
+            lo_t = cursor + ONNX_SILENCE_TARGET_S
+            hi_t = min(cursor + ONNX_CHUNK_S, end - 1.0)
             if hi_t <= lo_t:
                 cut = (cursor + end) / 2.0
             elif samples is not None:
@@ -105,13 +120,14 @@ print = module_print
 
 def chunk_audio_with_ffmpeg(audio_path: Path, output_dir: Path) -> tuple[List[Path], List[tuple[float, float]]]:
     """
-    Splits a 16kHz mono WAV file into ~60-second chunks using FFmpeg silence detection,
-    splitting any silence-free stretch longer than ONNX_MAX_CHUNK_S at its quietest point.
+    Splits a 16kHz mono WAV file into chunks using FFmpeg silence detection,
+    cutting at the first silence after ONNX_SILENCE_TARGET_S and hard-capping every
+    chunk at ONNX_CHUNK_S (splitting silence-free stretches at their quietest point).
     Extremely fast, low-overhead, and completely self-contained. Returns chunk paths and (start, end) timings.
     """
     SILENCE_THRESHOLD_DB = "-30dB"
     SILENCE_DURATION_S = "0.5"
-    TARGET_CHUNK_S = 60
+    TARGET_CHUNK_S = ONNX_SILENCE_TARGET_S
 
     chunk_paths = []
     chunk_timings = []
@@ -1177,39 +1193,44 @@ def transcribe_chapter(chapter: Chapter, model, working_dir: Path, start_offset_
     chunk_lengths = [end - start for start, end in chunk_timings]
     max_chunk_s = max(chunk_lengths) if chunk_lengths else 0.0
     min_chunk_s = min(chunk_lengths) if chunk_lengths else 0.0
-    print(f"[ABI-Pipeline] Generated {len(chunk_paths)} chunks ({min_chunk_s:.1f}s-{max_chunk_s:.1f}s). Starting inference (Batch Size: {batch_size}, Native Timestamps: {save_subtitles})...")
+    print(f"[ABI-Pipeline] Generated {len(chunk_paths)} chunks ({min_chunk_s:.1f}s-{max_chunk_s:.1f}s). Starting inference (Batch Size: {batch_size}, Fixed {ONNX_CHUNK_S:.0f}s padding, Native Timestamps: {save_subtitles})...")
     
     chunks_with_metadata = [(i, str(p), os.path.getsize(p)) for i, p in enumerate(chunk_paths)]
     chunks_with_metadata.sort(key=lambda x: x[2], reverse=True)
     
     all_texts = [None] * len(chunk_paths)
     all_chunk_words = [[] for _ in range(len(chunk_paths))]
-    # Group longest-first, shrinking the batch for unusually long chunks so a
-    # padded batch cannot exceed the VRAM of ~8x60s chunks.
-    batches = []
-    pos = 0
-    while pos < len(chunks_with_metadata):
-        first_idx = chunks_with_metadata[pos][0]
-        first_start, first_end = chunk_timings[first_idx]
-        k = _effective_batch_size(first_end - first_start, batch_size)
-        batches.append(chunks_with_metadata[pos:pos + k])
-        pos += k
+    batches = [
+        chunks_with_metadata[pos:pos + batch_size]
+        for pos in range(0, len(chunks_with_metadata), batch_size)
+    ]
     num_batches = len(batches)
     start_time_total = time.time()
 
     inference_model = model.with_timestamps() if save_subtitles else model
-    
+    import numpy as np
+    samples_per_chunk = int(ONNX_CHUNK_S * 16000)
+    pad_audio = np.zeros(samples_per_chunk, dtype=np.float32)
+
+    def _recognize_padded(paths: list[str]):
+        # Every call gets ONNX_MAX_BATCH_SIZE inputs of exactly ONNX_CHUNK_S
+        # seconds: one tensor shape for the entire book, so the CUDA arena
+        # reaches its high-water mark on the first batch and never grows again.
+        waveforms = [_load_padded_chunk(p, samples_per_chunk) for p in paths]
+        waveforms += [pad_audio] * (ONNX_MAX_BATCH_SIZE - len(waveforms))
+        results = inference_model.recognize(waveforms, sample_rate=16000)
+        if not isinstance(results, list):
+            results = [results]
+        return results[:len(paths)]
+
     for i, batch_meta in enumerate(batches):
         batch_start_time = time.time()
         batch_chunks = [m[1] for m in batch_meta]
         original_indices = [m[0] for m in batch_meta]
 
         try:
-            batch_results = inference_model.recognize(batch_chunks)
+            batch_results = _recognize_padded(batch_chunks)
             if batch_results:
-                if not isinstance(batch_results, list):
-                    batch_results = [batch_results]
-                
                 for idx, result in zip(original_indices, batch_results):
                     if result:
                         text_val = result.text.strip() if hasattr(result, "text") else str(result).strip()
@@ -1225,7 +1246,7 @@ def transcribe_chapter(chapter: Chapter, model, working_dir: Path, start_offset_
             print(f"\n[STT Fallback] Batch inference failed on chapter {chapter.chapter_num}, batch {i+1}. Error: {batch_error}")
             for idx, chunk in zip(original_indices, batch_chunks):
                 try:
-                    result = inference_model.recognize(chunk)
+                    result = _recognize_padded([chunk])[0]
                     if result:
                         text_val = result.text.strip() if hasattr(result, "text") else str(result).strip()
                         all_texts[idx] = text_val
