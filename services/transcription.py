@@ -4,7 +4,6 @@ import shutil
 import asyncio
 import threading
 import subprocess
-import math
 import gc
 import json
 import time
@@ -25,6 +24,61 @@ cancelled_projects = set()
 # setting (30, from the Whisper path) made the Parakeet encoder allocate past
 # 24 GB and spill into shared GPU memory. Cap it for the ONNX path.
 ONNX_MAX_BATCH_SIZE = 8
+# Encoder attention memory grows with chunk duration squared, and the CUDA
+# arena never shrinks once it has grown. Silence-only cutting can leave very
+# long chunks when a recording has no quiet gaps, so cap chunk duration too.
+ONNX_BASE_CHUNK_S = 60.0
+ONNX_MAX_CHUNK_S = 75.0
+
+
+def _effective_batch_size(longest_chunk_s: float, configured: int) -> int:
+    """Shrink the ONNX batch when the longest chunk exceeds the ~60s baseline."""
+    longest = max(longest_chunk_s, ONNX_BASE_CHUNK_S)
+    scale = (ONNX_BASE_CHUNK_S / longest) ** 2
+    return max(1, min(configured, int(configured * scale)))
+
+
+def _split_oversize_chunks(audio_path: Path, cuts: list[float]) -> list[float]:
+    """Split silence-defined segments longer than ONNX_MAX_CHUNK_S at their quietest point."""
+    if len(cuts) < 2:
+        return cuts
+    try:
+        import numpy as np
+        import soundfile as sf
+        samples, sr = sf.read(str(audio_path), dtype="float32")
+        if samples.ndim > 1:
+            samples = samples.mean(axis=1)
+    except Exception as exc:
+        print(f"[ABI-Pipeline] Quiet-point chunk splitting unavailable ({exc}); using even splits.")
+        samples = None
+        sr = 16000
+
+    win = max(1, int(sr * 0.05))
+    refined = [cuts[0]]
+    for start, end in zip(cuts, cuts[1:]):
+        cursor = start
+        while end - cursor > ONNX_MAX_CHUNK_S:
+            lo_t = cursor + max(1.0, ONNX_BASE_CHUNK_S - 20.0)
+            hi_t = min(cursor + ONNX_MAX_CHUNK_S, end - 1.0)
+            if hi_t <= lo_t:
+                cut = (cursor + end) / 2.0
+            elif samples is not None:
+                lo = int(lo_t * sr)
+                hi = int(hi_t * sr)
+                seg = samples[lo:hi + win]
+                if len(seg) <= win:
+                    cut = (lo_t + hi_t) / 2.0
+                else:
+                    cs = np.concatenate(([0.0], np.cumsum(seg.astype(np.float64) ** 2)))
+                    energy = cs[win:] - cs[:-win]
+                    idx = int(np.argmin(energy))
+                    cut = (lo + idx + win / 2.0) / sr
+            else:
+                cut = (lo_t + hi_t) / 2.0
+            refined.append(cut)
+            cursor = cut
+        refined.append(end)
+    return refined
 
 
 def module_print(*args, **kwargs):
@@ -51,7 +105,8 @@ print = module_print
 
 def chunk_audio_with_ffmpeg(audio_path: Path, output_dir: Path) -> tuple[List[Path], List[tuple[float, float]]]:
     """
-    Splits a 16kHz mono WAV file into ~60-second chunks using FFmpeg silence detection.
+    Splits a 16kHz mono WAV file into ~60-second chunks using FFmpeg silence detection,
+    splitting any silence-free stretch longer than ONNX_MAX_CHUNK_S at its quietest point.
     Extremely fast, low-overhead, and completely self-contained. Returns chunk paths and (start, end) timings.
     """
     SILENCE_THRESHOLD_DB = "-30dB"
@@ -82,6 +137,7 @@ def chunk_audio_with_ffmpeg(audio_path: Path, output_dir: Path) -> tuple[List[Pa
                 final_cuts.append(t)
                 last_cut = t
         final_cuts.append(duration)
+        final_cuts = _split_oversize_chunks(audio_path, final_cuts)
 
         output_dir.mkdir(parents=True, exist_ok=True)
         for i in range(len(final_cuts) - 1):
@@ -1118,24 +1174,33 @@ def transcribe_chapter(chapter: Chapter, model, working_dir: Path, start_offset_
     batch_size = max(1, min(raw_batch_size, ONNX_MAX_BATCH_SIZE))
     if raw_batch_size != batch_size:
         print(f"[ABI-Pipeline] Capping ONNX batch size {raw_batch_size} -> {batch_size} to keep Parakeet VRAM bounded.")
-    print(f"[ABI-Pipeline] Generated {len(chunk_paths)} chunks. Starting inference (Batch Size: {batch_size}, Native Timestamps: {save_subtitles})...")
+    chunk_lengths = [end - start for start, end in chunk_timings]
+    max_chunk_s = max(chunk_lengths) if chunk_lengths else 0.0
+    min_chunk_s = min(chunk_lengths) if chunk_lengths else 0.0
+    print(f"[ABI-Pipeline] Generated {len(chunk_paths)} chunks ({min_chunk_s:.1f}s-{max_chunk_s:.1f}s). Starting inference (Batch Size: {batch_size}, Native Timestamps: {save_subtitles})...")
     
     chunks_with_metadata = [(i, str(p), os.path.getsize(p)) for i, p in enumerate(chunk_paths)]
     chunks_with_metadata.sort(key=lambda x: x[2], reverse=True)
     
     all_texts = [None] * len(chunk_paths)
     all_chunk_words = [[] for _ in range(len(chunk_paths))]
-    num_batches = math.ceil(len(chunks_with_metadata) / batch_size)
+    # Group longest-first, shrinking the batch for unusually long chunks so a
+    # padded batch cannot exceed the VRAM of ~8x60s chunks.
+    batches = []
+    pos = 0
+    while pos < len(chunks_with_metadata):
+        first_idx = chunks_with_metadata[pos][0]
+        first_start, first_end = chunk_timings[first_idx]
+        k = _effective_batch_size(first_end - first_start, batch_size)
+        batches.append(chunks_with_metadata[pos:pos + k])
+        pos += k
+    num_batches = len(batches)
     start_time_total = time.time()
 
     inference_model = model.with_timestamps() if save_subtitles else model
     
-    for i in range(num_batches):
+    for i, batch_meta in enumerate(batches):
         batch_start_time = time.time()
-        start_idx = i * batch_size
-        end_idx = start_idx + batch_size
-        
-        batch_meta = chunks_with_metadata[start_idx:end_idx]
         batch_chunks = [m[1] for m in batch_meta]
         original_indices = [m[0] for m in batch_meta]
 
