@@ -20,6 +20,12 @@ from services.subtitles_client import SubtitlesClient
 active_projects = set()
 cancelled_projects = set()
 
+# onnx-asr pads every file in a recognize() list to the longest one and feeds
+# the whole list through the encoder as a single batch. The legacy batch_size
+# setting (30, from the Whisper path) made the Parakeet encoder allocate past
+# 24 GB and spill into shared GPU memory. Cap it for the ONNX path.
+ONNX_MAX_BATCH_SIZE = 8
+
 
 def module_print(*args, **kwargs):
     """
@@ -146,9 +152,11 @@ def get_onnx_model():
     if device_setting == "GPU/CUDA":
         gpu_options = {
             "device_id": "0",
-            "arena_extend_strategy": "kNextPowerOfTwo",
+            "arena_extend_strategy": "kSameAsRequested",
             "cudnn_conv_algo_search": "HEURISTIC",
-            "cudnn_conv_use_max_workspace": "1",
+            # "1" lets cuDNN claim nearly all free VRAM for its workspace and
+            # the arena never gives it back. Keep the workspace bounded.
+            "cudnn_conv_use_max_workspace": "0",
             "do_copy_in_default_stream": "1",
         }
         providers = [("CUDAExecutionProvider", gpu_options), "CPUExecutionProvider"]
@@ -1106,7 +1114,10 @@ def transcribe_chapter(chapter: Chapter, model, working_dir: Path, start_offset_
         if preprocessed_wav.exists(): preprocessed_wav.unlink()
         return "", chapter_dur_ms
 
-    batch_size = int(get_setting("batch_size", 8))
+    raw_batch_size = int(get_setting("batch_size", ONNX_MAX_BATCH_SIZE))
+    batch_size = max(1, min(raw_batch_size, ONNX_MAX_BATCH_SIZE))
+    if raw_batch_size != batch_size:
+        print(f"[ABI-Pipeline] Capping ONNX batch size {raw_batch_size} -> {batch_size} to keep Parakeet VRAM bounded.")
     print(f"[ABI-Pipeline] Generated {len(chunk_paths)} chunks. Starting inference (Batch Size: {batch_size}, Native Timestamps: {save_subtitles})...")
     
     chunks_with_metadata = [(i, str(p), os.path.getsize(p)) for i, p in enumerate(chunk_paths)]

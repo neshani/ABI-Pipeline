@@ -264,7 +264,7 @@ DEFAULT_SETTINGS = {
     "stt_device": "GPU/CUDA",
     "subtitles_server_url": "http://127.0.0.1:5050",
     "subtitles_launch_path": "",
-    "batch_size": 30,
+    "batch_size": 8,
     "output_dir": "./output",
     "enable_desktop_notifications": False,
     "notification_threshold": 30,
