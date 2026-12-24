@@ -36,21 +36,50 @@ from services.character_manager import is_non_human  # noqa: F401  (re-exported 
 from services.character_manager import is_placeholder_description
 
 STEPS: List[Dict] = [
-    {"id": "reference", "title": "Reference file",
-     "hint": "A companion volume or a hand-written markdown sheet. Highest accuracy.",
-     "default": True},
-    {"id": "wiki", "title": "Wiki",
-     "hint": "One MediaWiki site, read through its API with a one request per second limit.",
-     "default": True},
-    {"id": "mcp", "title": "Web (MCP)",
-     "hint": "The MCP server from Settings. Best for characters nothing else covers.",
-     "default": True},
     {"id": "transcript", "title": "Book text",
-     "hint": "Last resort: reads the book itself. Slowest and least reliable.",
+     "hint": "Needs no setup: reads the book itself and extracts only what it "
+             "states. Run it before Best guess so factual finds stay separate "
+             "and described characters skip the guess pass.",
+     "default": True},
+    {"id": "best_guess", "title": "Best guess",
+     "hint": "First tries to find factual info using the same methods as Book "
+             "text, then guesses missing traits. Fills empty traits only and "
+             "records every guess in notes.",
+     "default": True},
+    {"id": "reference", "title": "Reference file",
+     "hint": "A companion volume or a hand-written markdown sheet. Needs a file chosen.",
+     "default": False},
+    {"id": "wiki", "title": "Wiki",
+     "hint": "One MediaWiki site, read through its API with a one request per "
+             "second limit. Needs a site URL.",
+     "default": False},
+    {"id": "mcp", "title": "Web (MCP)",
+     "hint": "The MCP server from Settings. Needs an MCP server configured.",
      "default": False},
 ]
 
 STEP_IDS = [step["id"] for step in STEPS]
+
+# The old out-of-the-box list, saved into project_settings.json by early builds.
+_LEGACY_DEFAULT_ENABLED = {"reference", "wiki", "mcp"}
+
+
+def is_legacy_default_steps(steps: Optional[Sequence[Dict]]) -> bool:
+    """True for the old default list (Reference/Wiki/MCP on, Book text off).
+
+    Existing projects that merely closed the dialog once saved that list into
+    their settings. Treating that exact shape as "unset" lets them pick up the
+    no-setup defaults without discarding a real choice (any other combination).
+    """
+    if not steps:
+        return False
+    items = {str(step.get("id")): step for step in steps
+             if isinstance(step, dict)}
+    known = {step["id"] for step in STEPS}
+    if not set(items) <= known:
+        return False
+    enabled = {step_id for step_id, step in items.items() if step.get("enabled")}
+    return enabled == _LEGACY_DEFAULT_ENABLED
 
 
 def default_steps() -> List[Dict]:
@@ -59,7 +88,7 @@ def default_steps() -> List[Dict]:
 
 def ordered_steps(steps: Optional[Sequence[Dict]]) -> List[str]:
     """Enabled step ids in the user's order, unknown ids dropped."""
-    if not steps:
+    if not steps or is_legacy_default_steps(steps):
         return [step["id"] for step in STEPS if step["default"]]
     known = {step["id"] for step in STEPS}
     return [str(step.get("id")) for step in steps
@@ -95,7 +124,7 @@ def validate_steps(steps: Optional[Sequence[Dict]], config: Dict) -> Dict:
                 skipped.append({"id": step_id, "reason": "no MCP server set"})
             else:
                 runnable.append(step_id)
-        elif step_id == "transcript":
+        elif step_id in ("transcript", "best_guess"):
             # Whether transcripts exist is a per-book fact, checked in ``run``;
             # there is nothing to configure here, so it is always runnable.
             runnable.append(step_id)
@@ -142,10 +171,34 @@ def load_rows(project_id: int) -> List[Dict]:
                 .where(CharacterTimelineEvent.book_id == None)  # noqa: E711
             ).first()
             out.append({"id": char.id, "name": char.name,
-                        "event": base,
+                        "event": base, "locked": bool(getattr(char, "locked", False)),
                         "aliases": sorted(a for a in aliases.get(char.id, [])
                                           if a.strip())})
     return out
+
+
+def coverage_summary(project_id: int, threshold: int = 0) -> Dict[str, int]:
+    """Counts for a dashboard nudge: how many characters still need work.
+
+    Batched like the character list rather than built on ``load_rows``, which
+    asks for a Base event per character: this runs on every dashboard rebuild.
+    """
+    with Session(engine) as session:
+        char_ids = list(session.exec(
+            select(Character.id).where(Character.project_id == project_id)).all())
+        if not char_ids:
+            return {"total": 0, "needs": 0, "described": 0}
+        base_by_id: Dict[int, CharacterTimelineEvent] = {}
+        for event in session.exec(
+                select(CharacterTimelineEvent)
+                .where(CharacterTimelineEvent.character_id.in_(char_ids))
+                .where(CharacterTimelineEvent.book_id == None)  # noqa: E711
+        ).all():
+            base_by_id.setdefault(event.character_id, event)
+    total = len(char_ids)
+    needs = sum(1 for cid in char_ids
+                if character_coverage.needs_work(base_by_id.get(cid), threshold))
+    return {"total": total, "needs": needs, "described": total - needs}
 
 
 def targets(rows: Sequence[Dict], threshold: int) -> List[Dict]:
@@ -422,12 +475,32 @@ async def _fields_from_mcp(name: str, series: str, *, mcp_url: str,
             "sources": result.get("sources") or []}
 
 
-async def _fields_from_transcript(name: str, aliases: List[str], *, books,
-                                  llm_url: str, model: str) -> Dict:
-    from services import book_lookup
-    result = await book_lookup.lookup(
-        name, books=books, aliases=aliases, llm_url=llm_url, model=model)
-    return {"ok": result.get("ok", False), "fields": result.get("fields") or {},
+async def _fields_from_book_text(project_id: int, character_id: int, *,
+                                 speculate: bool, skip_facts: bool, books,
+                                 llm_url: str, model: str) -> Dict:
+    """The book-text source: one engine for single lookup and bulk runs.
+
+    When Best guess runs without an earlier Book text step (``skip_facts`` is
+    False), it performs both passes: factual values found by the lookup and
+    guesses for the traits still missing. ``guessed_fields`` names only the
+    invented traits so provenance notes stay honest.
+    """
+    from services import character_research
+    result = await character_research.research(
+        project_id, character_id,
+        speculate=speculate, write=False, transcripts=books,
+        skip_facts=skip_facts, only_empty=True, llm_url=llm_url, model=model)
+    factual = result.get("fields") or {}
+    if not speculate:
+        return {"ok": bool(result.get("ok")), "fields": factual,
+                "guessed_fields": [], "error": result.get("error", "")}
+    guessed = result.get("invented_values") or {}
+    # A factual value wins if both names somehow carry the same trait.
+    guessed = {field: value for field, value in guessed.items()
+               if field not in factual}
+    fields = {**guessed, **factual}
+    return {"ok": bool(result.get("ok")), "fields": fields,
+            "guessed_fields": sorted(guessed),
             "error": result.get("error", "")}
 
 
@@ -441,6 +514,11 @@ async def run(project_id: int, *, threshold: int = 0,
               on_event: Optional[Callable[[Dict], None]] = None,
               should_cancel: Optional[Callable[[], bool]] = None) -> Dict:
     """Run the enabled steps over the characters below ``threshold``.
+
+    Targets are re-selected from the database before every step, including Best
+    guess, so a character an earlier step described past the threshold is not
+    passed on. Best guess performs its own factual pass when Book text has not
+    already run earlier in the same run.
 
     Returns ``{steps: [...], characters: {...}, cancelled: bool, seconds: float}``
     where each step carries its own counts and every character carries the fields
@@ -458,7 +536,7 @@ async def run(project_id: int, *, threshold: int = 0,
         project_name = project.name
 
     books: List[tuple] = []
-    if "transcript" in ordered_steps(steps):
+    if any(step in ("transcript", "best_guess") for step in ordered_steps(steps)):
         books = load_transcripts(project_id)
 
     blocks = None
@@ -487,15 +565,20 @@ async def run(project_id: int, *, threshold: int = 0,
     emit({"type": "start", "targets": len(scope)})
 
     enabled = ordered_steps(steps)
+    transcript_ran = False
     for step_id in enabled:
         if should_cancel and should_cancel():
             report["cancelled"] = True
             break
+        fresh_rows = load_rows(project_id)
         # Re-select from the database, not from the rows loaded above: a step that
         # just filled a character can push them over the threshold, and they should
-        # not be passed to the next source.
-        step_rows = [row for row in targets(load_rows(project_id), threshold)
+        # not be passed to the next source. Best guess obeys the same rule: a
+        # character Book text already described past the threshold is not guessed.
+        step_rows = [row for row in targets(fresh_rows, threshold)
                      if row["id"] in scope_ids]
+        if step_id == "best_guess":
+            step_rows = [row for row in step_rows if not row.get("locked")]
         if not step_rows:
             report["steps"].append({"id": step_id, "targets": 0, "filled": 0,
                                     "fields": 0, "failed": 0, "skipped": 0,
@@ -503,7 +586,7 @@ async def run(project_id: int, *, threshold: int = 0,
             continue
         summary = {"id": step_id, "targets": len(step_rows), "filled": 0,
                    "fields": 0, "failed": 0, "skipped": 0, "conflicts": 0,
-                   "dropped": 0, "skipped_reason": ""}
+                   "dropped": 0, "guessed": 0, "skipped_reason": ""}
         emit({"type": "step", "id": step_id, "targets": len(step_rows)})
 
         if step_id == "reference" and isinstance(blocks, dict):
@@ -521,11 +604,14 @@ async def run(project_id: int, *, threshold: int = 0,
             summary["targets"] = 0
             report["steps"].append(summary)
             continue
-        if step_id == "transcript" and not books:
+        if step_id in ("transcript", "best_guess") and not books:
             summary["skipped_reason"] = "no transcripts found"
             summary["targets"] = 0
             report["steps"].append(summary)
             continue
+
+        if step_id == "transcript":
+            transcript_ran = True
 
         for row in step_rows:
             if should_cancel and should_cancel():
@@ -551,9 +637,12 @@ async def run(project_id: int, *, threshold: int = 0,
                         tool_prefs=config.get("mcp_prefs") or {},
                         llm_url=llm_url, model=model)
                 else:
-                    result = await _fields_from_transcript(
-                        row["name"], row["aliases"], books=books,
-                        llm_url=llm_url, model=model)
+                    is_guess_step = (step_id == "best_guess")
+                    result = await _fields_from_book_text(
+                        project_id, row["id"],
+                        speculate=is_guess_step,
+                        skip_facts=(is_guess_step and transcript_ran),
+                        books=books, llm_url=llm_url, model=model)
             except Exception as ex:
                 result = {"ok": False, "fields": {}, "error": f"{type(ex).__name__}: {ex}"}
 
@@ -566,9 +655,23 @@ async def run(project_id: int, *, threshold: int = 0,
                       "error": result.get("error", "")})
                 continue
 
+            guessed_fields: List[str] = []
+            guessed_candidates = set(result.get("guessed_fields") or [])
             with Session(engine) as session:
                 event = ensure_base_event(session, row["id"])
                 outcome = apply_fields(event, result.get("fields") or {})
+                if step_id == "best_guess":
+                    guessed_fields = [field for field in outcome["filled"]
+                                      if field in guessed_candidates]
+                if guessed_fields:
+                    # Provenance, in the one field that is stored and never
+                    # rendered: an invented value must not look sourced. Factual
+                    # values the same Best guess pass found carry no guess note.
+                    note = ("look deduced, not stated in the text: "
+                            + ", ".join(sorted(guessed_fields)))
+                    note_outcome = apply_fields(event, {"notes": note})
+                    outcome["noted"] = (list(outcome.get("noted") or [])
+                                        + list(note_outcome.get("noted") or []))
                 if outcome["filled"] and not dry_run:
                     # A no-trait placeholder stamped at creation is not an
                     # override; leaving it would keep hiding the traits just filled.
@@ -589,6 +692,7 @@ async def run(project_id: int, *, threshold: int = 0,
                 summary["skipped"] += 1
             summary["conflicts"] += len(outcome["conflicts"])
             summary["dropped"] += len(outcome["dropped"])
+            summary["guessed"] += len(guessed_fields)
             entry["steps"][step_id] = {
                 "status": "filled" if outcome["filled"] else "no change",
                 "filled": outcome["filled"],
@@ -596,6 +700,7 @@ async def run(project_id: int, *, threshold: int = 0,
                 "dropped": outcome["dropped"],
                 "rewritten": outcome["rewritten"],
                 "noted": outcome["noted"],
+                "guessed": guessed_fields,
                 "sources": result.get("sources") or [],
                 "source_title": result.get("source_title", ""),
             }
@@ -603,7 +708,8 @@ async def run(project_id: int, *, threshold: int = 0,
                   "step": step_id,
                   "status": entry["steps"][step_id]["status"],
                   "filled": outcome["filled"], "conflicts": outcome["conflicts"],
-                  "dropped": outcome["dropped"], "noted": outcome["noted"]})
+                  "dropped": outcome["dropped"], "noted": outcome["noted"],
+                  "guessed": guessed_fields})
 
         report["steps"].append(summary)
         if report["cancelled"]:
@@ -648,5 +754,6 @@ def summarise(report: Dict) -> str:
         else:
             parts.append(f"{step['id']}: {step['filled']}/{step['targets']} "
                          f"characters, {step['fields']} fields"
+                         + (f", {step['guessed']} guessed" if step.get("guessed") else "")
                          + (f", {step['failed']} failed" if step["failed"] else ""))
     return "; ".join(parts) or "nothing to do"

@@ -1080,6 +1080,24 @@ async def start_project_prompt_gen(project_id: int,
                     f"{skipped_books} skipped; the project stays in the prompt phase.")
             else:
                 state.add_console_log("[Prompt-Gen] Success! All prompts generated and synced with timestamps.")
+
+            # Index bracketed character tags as soon as prompts exist so the
+            # Characters tab (and the dashboard's character step) has the cast
+            # immediately instead of waiting for a manual scan. Additive only:
+            # existing characters, aliases and profiles are left untouched.
+            try:
+                from services.character_organizer import extract_characters_from_prompts
+                state.add_console_log("[Prompt-Gen] Scanning prompts for character tags...")
+                tags = await asyncio.to_thread(
+                    extract_characters_from_prompts, project_id)
+                if tags:
+                    state.add_console_log(
+                        f"[Prompt-Gen] Indexed {len(tags)} character tag(s).")
+                else:
+                    state.add_console_log(
+                        "[Prompt-Gen] No bracketed character tags found in prompts.")
+            except Exception as ex:
+                state.add_console_log(f"[Prompt-Gen] Character tag scan failed: {ex}")
         else:
             state.add_console_log("[Prompt-Gen] Prompt generation suspended successfully.")
 

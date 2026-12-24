@@ -85,6 +85,7 @@ ABI-Pipeline acts as an orchestrator. It does not need to run on the same physic
 * **Python Version:** Python 3.10.
 * **LLM Host (Local or Remote):** A running instance of Ollama, LM Studio, or any OpenAI-compatible API provider to handle text analysis and prompt generation.
 * **Image Generator (Local or Remote):** A running ComfyUI instance accessible via its API port (default: 8188).
+* **Transcription (Optional):** Use the built-in **Parakeet ONNX** engine, or the standalone **ABI-Subtitles** app for the fastest DirectML transcription (download from [audiobooksilluminated.com/downloads](https://audiobooksilluminated.com/downloads/)).
 
 ### Hardware Considerations
 * **Fully Local Run:** If running the pipeline interface, the transcription model, the LLM host, and ComfyUI all on a single machine, a high-VRAM NVIDIA GPU is recommended. The fully local, single-machine workflow has been primarily developed and tested on an NVIDIA RTX 3090 (24GB VRAM).
@@ -110,6 +111,9 @@ ABI-Pipeline acts as an orchestrator. It does not need to run on the same physic
      chmod +x setup.sh
      ./setup.sh
      ```
+   The installer asks for confirmation before creating or updating the `.venv`
+   folder (showing its full path and estimated size), and offers to launch the
+   app when it finishes.
 
 3. **Launch the Application:**
    * **Windows:** Run `start.bat` to launch the NiceGUI interface.

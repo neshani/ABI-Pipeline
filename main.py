@@ -1985,16 +1985,44 @@ def launch_comfyui():
         state.add_console_log(f"[Comfy-Launcher] Launch error: {str(e)}")
 
 
+SUBTITLES_EXE_NAMES = ("abi-subtitles.exe", "abi-subtitles")
+
+
+def resolve_subtitles_executable(path_str: str) -> Path:
+    """Resolve the configured ABI-Subtitles launch path to an executable.
+
+    Accepts either the executable itself or the extracted folder (e.g.
+    ``E:/ABI-Subtitles`` or its parent); a folder resolves to the known
+    executable name inside it. Returns the original resolved path when no
+    match was found, so the caller can report what was missing.
+    """
+    target = Path(path_str).resolve()
+    if target.is_file():
+        return target
+    if target.is_dir():
+        for name in SUBTITLES_EXE_NAMES:
+            for candidate in (target / name, target / "abi-subtitles" / name):
+                if candidate.is_file():
+                    return candidate
+    return target
+
+
 def launch_subtitles_host():
     """Launches the standalone ABI-Subtitles app in a non-blocking background subprocess."""
     sub_path_str = get_setting("subtitles_launch_path", "")
     if not sub_path_str:
         ui.notify("ABI-Subtitles executable path is not configured in settings.", type="warning")
         return
-        
-    sub_file = Path(sub_path_str).resolve()
+
+    configured = Path(sub_path_str).resolve()
+    sub_file = resolve_subtitles_executable(sub_path_str)
     if not sub_file.exists() or not sub_file.is_file():
-        ui.notify(f"ABI-Subtitles executable not found: {sub_file}", type="negative")
+        if configured.is_dir():
+            ui.notify(
+                f"ABI-Subtitles executable not found in {configured} "
+                "(looked for abi-subtitles.exe).", type="negative")
+        else:
+            ui.notify(f"ABI-Subtitles executable not found: {sub_file}", type="negative")
         return
 
     working_dir = sub_file.parent

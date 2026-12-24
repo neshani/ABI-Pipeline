@@ -670,7 +670,9 @@ class SettingsModal:
                             ui.link('Download ABI-Subtitles ↗', 'https://audiobooksilluminated.com/downloads/', new_tab=True).classes('text-blue-600 hover:text-blue-800 font-bold underline')
                         
                         ui.input('ABI-Subtitles Server URL', placeholder='http://127.0.0.1:5050').bind_value(self.settings, 'subtitles_server_url').classes('w-full')
-                        ui.input('ABI-Subtitles Executable Path (Optional)', placeholder='e.g., E:/ABI-Subtitles/abi-subtitles.exe').bind_value(self.settings, 'subtitles_launch_path').classes('w-full')
+                        ui.input('ABI-Subtitles Folder or Executable Path (Optional)', placeholder='e.g., E:/ABI-Subtitles').bind_value(self.settings, 'subtitles_launch_path').classes('w-full').tooltip(
+                            'Point at the extracted ABI-Subtitles folder (containing abi-subtitles.exe) '
+                            'or at the executable itself.')
 
                     # Hardware Target Selector (for in-process Python engines)
                     with ui.column().classes('w-full gap-1 border-t pt-3') \

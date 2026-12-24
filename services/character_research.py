@@ -57,63 +57,6 @@ _AGE = re.compile(
     r"\b(young|younger|old|older|elderly|middle-aged|boy|girl|lads?|lasses?|"
     r"child|children|teen|teenage|youth|man|woman)\b", re.I)
 
-_CAST_PROMPT = (
-    "You are the casting director for a consistent illustrated adaptation of a "
-    "novel. One character is in front of you and needs a definite, repeatable look.\n"
-    "Character: {name}\n"
-    "Also called: {aliases}\n"
-    "Project: {project}\n"
-    "How the text refers to them: {titles}\n"
-    "Traits already decided:\n{known}\n"
-    "Looks already cast for the rest of the cast:\n{used}\n"
-    "Starting points for the traits this book leaves open:\n{starters}\n\n"
-    "Passages where the character appears:\n{passages}\n\n"
-    "Task: decide every trait listed in the schema. This is a casting decision, not "
-    "an extraction: a walk-on with two lines still needs one face, one head of hair "
-    "and one build, because thirty illustrations have to agree with each other.\n"
-    "Evidence to use: the words used for them above (a title, a rank, a job), how "
-    "others treat them, what they do, their age cues, and the world the passages "
-    "imply. Where a passage does state one of these traits, use its wording.\n"
-    "Rules:\n"
-    "- A trait already decided above is context, not a binding answer. Keep it "
-    "unless the evidence clearly supports a different value, and then state the "
-    "different value: the user is shown both and chooses.\n"
-    "- A starting point is where the look begins, not the answer. Keep the shape it "
-    "describes and bring it into line with this character: the same cut gone grey "
-    "and thin, the same face worn by more years, a feature that sits too heavily on "
-    "a young face made lighter. Where a passage states the trait itself, the "
-    "passage's wording wins over the starting point.\n"
-    "- A look already cast belongs to somebody else and is not available: two people "
-    "in one drawing have to be tellable apart. This holds even where the text says "
-    "nothing about this character, and a value that merely rounds out the schema "
-    "does not count as a choice.\n"
-    "- Choose every value for this character, not for people in general. Before you "
-    "answer, read each value back and ask whether it would equally describe a dozen "
-    "other people in this book; if it would, it is a placeholder and not a casting "
-    "decision, so replace it with the detail that follows from their age, their work "
-    "and their world. Be concrete: a painter must be able to draw it, and a "
-    "judgement such as \"handsome\" cannot be drawn.\n"
-    "- face is ONE feature of the head - a shape, a feature, a complexion or a mark. "
-    "One, not a pair, and not a mood or an expression.\n"
-    "- hair_color and eye_color are colour words. hair_style says how the hair is "
-    "worn or cut, and what holds it there.\n"
-    "- build is a frame and a height word: lean, stocky, broad-shouldered, tall, "
-    "short.\n"
-    "- Stay with an ordinary human unless a passage says otherwise: never invent a "
-    "species, a power, or an accessory. \"species\" is the only field that may be "
-    "null.\n"
-    "- Permanent, paintable features only: no clothing, no props, no expression, no "
-    "mood, nothing true only of this scene.\n"
-    "- Short lowercase clauses, no name, no \"who is\", no final punctuation.\n"
-    "- Answer every field. A blank or \"not specified\" is a failure.\n"
-    'Reply with JSON only, no prose and no code fence.\n'
-    "Schema:\n"
-    '{{"sex": "male|female", "species": "noun or null", "age": "child|teen|young|'
-    'adult|middle-aged|old", "build": "frame and height", "hair_color": "colour", '
-    '"hair_style": "how it is worn or cut", "eye_color": "colour", "face": "one '
-    'feature of the head"}}'
-)
-
 
 def _failure(message: str) -> Dict:
     return {"ok": False, "error": message, "filled": [], "conflicts": [],
@@ -441,17 +384,31 @@ async def _deduce_fields(*, name: str, aliases: Sequence[str], project_name: str
     from services.web_lookup import sanitise
 
     taken = taken or {}
+    from services.character_manager import (format_character_prompt,
+                                            load_prompt_template_from_file)
     known_text = "\n".join(f"- {field}: {value}"
                            for field, value in known.items() if value) or "None"
+    wanted = [field for field in missing]
+    unknown_text = "\n".join(f"- {field}" for field in wanted) or "None"
+    system_prompt = format_character_prompt(
+        load_prompt_template_from_file("speculative"),
+        character_name=name, aliases=", ".join(aliases) or name,
+        known_traits=known_text, unknown_traits=unknown_text)
     passage_text = "\n\n".join(f"[{index + 1}] {item['book']}\n{item['text']}"
                                for index, item in enumerate(paragraphs))
-    prompt = _CAST_PROMPT.format(
-        name=name, aliases=", ".join(aliases) or name, project=project_name,
-        titles=_titles_in(paragraphs), known=known_text, used=used,
-        starters=starters or "none - the text settles every trait asked for",
-        passages=passage_text)
+    context = (
+        f"### CASTING CONTEXT ###\n"
+        f"Project: {project_name}\n"
+        f"How the text refers to them: {_titles_in(paragraphs)}\n\n"
+        f"Looks already cast for the rest of the cast:\n{used}\n\n"
+        f"Starting points for the traits this book leaves open:\n"
+        f"{starters or 'none - the text settles every trait asked for'}\n\n"
+        f"### PASSAGES ###\n{passage_text}\n\n"
+        f"Task: decide the traits listed as unknown for {name}. "
+        f"Return a single JSON object with exactly these keys: {', '.join(wanted)}."
+    )
+    prompt = f"{system_prompt}\n\n{context}"
 
-    wanted = [field for field in missing]
     picked: Dict[str, str] = {}
     reused: List[str] = []
     for attempt in range(2):
@@ -505,7 +462,12 @@ def _merge(outcomes: Sequence[Dict]) -> Dict:
 async def research(project_id: int, character_id: int, *,
                    speculate: bool = False,
                    write: bool = True,
-                   log: Optional[Callable[[str], None]] = None) -> Dict:
+                   log: Optional[Callable[[str], None]] = None,
+                   transcripts: Optional[Sequence[Tuple[str, str]]] = None,
+                   skip_facts: bool = False,
+                   only_empty: bool = False,
+                   llm_url: Optional[str] = None,
+                   model: Optional[str] = None) -> Dict:
     """Research one character, and optionally deduce what the books leave out.
 
     ``speculate=False`` is the dialog's Book text tab: facts only, nothing invented.
@@ -517,12 +479,18 @@ async def research(project_id: int, character_id: int, *,
     are still normalised where they are written, not here - ``preview_fields``
     shows the stored shape, and applying it goes through the same code either way.
 
+    Bulk runs pass ``transcripts`` (already loaded once for the whole run),
+    ``skip_facts=True`` only when Book text has already run earlier in the same
+    run (when Best guess runs alone it performs the factual pass itself), and
+    ``only_empty=True`` so a guess never proposes a value for an already-filled
+    trait or one the factual pass just found.
+
     Returns ``ok`` plus what happened, in the same shape the bulk runner reports:
     every value is filled, kept, rewritten or dropped, and ``invented`` names the
     fields the casting pass supplied.
     """
-    llm_url = get_setting("llm_url", "http://127.0.0.1:11434")
-    model = get_setting("llm_model", "local-model")
+    llm_url = llm_url or get_setting("llm_url", "http://127.0.0.1:11434")
+    model = model or get_setting("llm_model", "local-model")
     started = time.time()
 
     def say(message: str) -> None:
@@ -543,29 +511,37 @@ async def research(project_id: int, character_id: int, *,
             if (a.alias or "").strip()]
         # Other people's names, so a mention inside "Sir Canton Cass" is not read as
         # a mention of "Cass". The project's alias table already knows both.
-        other_names = [row.name for row in session.exec(
-            select(Character)
-            .where(Character.project_id == project_id)
-            .where(Character.id != character_id)).all()]
-        other_names += [a.alias for a in session.exec(
-            select(CharacterAlias)
-            .join(Character, Character.id == CharacterAlias.character_id)
-            .where(Character.project_id == project_id)
-            .where(CharacterAlias.character_id != character_id)).all()
-            if (a.alias or "").strip()]
+        other_names: List[str] = []
+        if not skip_facts:
+            other_names = [row.name for row in session.exec(
+                select(Character)
+                .where(Character.project_id == project_id)
+                .where(Character.id != character_id)).all()]
+            other_names += [a.alias for a in session.exec(
+                select(CharacterAlias)
+                .join(Character, Character.id == CharacterAlias.character_id)
+                .where(Character.project_id == project_id)
+                .where(CharacterAlias.character_id != character_id)).all()
+                if (a.alias or "").strip()]
         project_name = project.name
 
-    transcripts = await asyncio.to_thread(description_runner.load_transcripts,
-                                          project_id)
-    if not transcripts:
+    if transcripts is None:
+        transcripts = await asyncio.to_thread(description_runner.load_transcripts,
+                                              project_id)
+    if not skip_facts and not transcripts:
         return _failure("no transcript.txt on disk for this project")
 
+    known = base_values(character_id)
     say(f"[Research] {name}: {len(transcripts)} book(s)")
-    found = await book_lookup.lookup(name, books=transcripts, aliases=aliases,
-                                     llm_url=llm_url, model=model,
-                                     attribute=False, other_names=other_names,
-                                     log=log)
-    fields = found.get("fields") or {}
+    if skip_facts:
+        found = {"fields": {}, "used": [], "error": ""}
+        fields: Dict[str, str] = {}
+    else:
+        found = await book_lookup.lookup(name, books=transcripts, aliases=aliases,
+                                         llm_url=llm_url, model=model,
+                                         attribute=False, other_names=other_names,
+                                         known=known, log=log)
+        fields = found.get("fields") or {}
     if fields and write:
         outcome = apply_source_fields(project_id, character_id, fields)
     else:
@@ -576,18 +552,29 @@ async def research(project_id: int, character_id: int, *,
     invented_values: Dict[str, str] = {}
     invented_outcome = None
     reasons: List[str] = []
-    if not fields:
+    if not fields and not skip_facts:
         reasons.append(found.get("error") or "the text states nothing about them")
+    # What the factual pass just found counts as known for the casting pass, so a
+    # Best guess run without Book text never invents a trait the text stated.
+    factual_fields = {field: str(value) for field, value in (fields or {}).items()
+                      if str(value or "").strip()}
+    known_for_cast = dict(known)
+    for field, value in factual_fields.items():
+        if not known_for_cast.get(field):
+            known_for_cast[field] = value
     if speculate:
-        known = base_values(character_id)
         # When the caller writes, only the empty traits are asked for: there is
         # nowhere to put a replacement. When the caller collects a choice, a trait
         # the source did not supply is worth a proposal even where a value exists -
         # an existing value the search disagrees with is exactly the case the user
-        # wants to see side by side.
-        missing = [field for field in description_runner.APPLIED_FIELDS
-                   if not known.get(field)
-                   or (not write and field not in fields)]
+        # wants to see side by side. Bulk Best guess asks for empty traits only.
+        if only_empty:
+            missing = [field for field in description_runner.APPLIED_FIELDS
+                       if not known.get(field) and field not in factual_fields]
+        else:
+            missing = [field for field in description_runner.APPLIED_FIELDS
+                       if field not in factual_fields
+                       and (not known.get(field) if write else True)]
         if not missing:
             reasons.append("every rendered trait is already set")
         else:
@@ -607,12 +594,13 @@ async def research(project_id: int, character_id: int, *,
                     # a value that is already decided invites the model to blend the
                     # two ("short and twisted into a knot"), which is worse than
                     # either. A decided trait is already a look of its own.
-                    empty = [field for field in missing if not known.get(field)]
+                    empty = [field for field in missing
+                             if not known_for_cast.get(field)]
                     starters = await asyncio.to_thread(
                         starting_points, character_id, empty, taken)
                     guessed = await _deduce_fields(
                         name=name, aliases=[name, *aliases],
-                        project_name=project_name, known=known,
+                        project_name=project_name, known=known_for_cast,
                         paragraphs=paragraphs, missing=missing, used=used,
                         starters=starters, taken=taken, llm_url=llm_url,
                         model=model)

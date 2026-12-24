@@ -37,7 +37,7 @@ class OnboardingWizard:
         
         # Buffer for wizard changes (written to DB only on completion)
         self.temp_settings = {
-            "stt_engine": self.settings.get("stt_engine", "Parakeet ONNX"),
+            "stt_engine": self.settings.get("stt_engine", "ABI-Subtitles"),
             "stt_device": self.settings.get("stt_device", "GPU/CUDA"),
             "llm_url": self.settings.get("llm_url", "http://127.0.0.1:11434"),
             "llm_model": self.settings.get("llm_model", "local-model"),
@@ -67,9 +67,9 @@ class OnboardingWizard:
 
     def update_installation_statuses(self) -> None:
         """Checks if selected STT engine packages and models are fully downloaded."""
-        engine = self.temp_settings.get("stt_engine", "Parakeet ONNX")
+        engine = self.temp_settings.get("stt_engine", "ABI-Subtitles")
         device = self.temp_settings.get("stt_device", "GPU/CUDA")
-        if engine == "Text Only":
+        if engine in ("Text Only", "ABI-Subtitles"):
             self.dep_status = {"status": True, "missing": []}
             self.model_status = True
         else:
@@ -91,7 +91,7 @@ class OnboardingWizard:
         # Give a micro-yield so the UI redraw can complete
         await asyncio.sleep(0.05)
             
-        engine = self.temp_settings.get("stt_engine", "Parakeet ONNX")
+        engine = self.temp_settings.get("stt_engine", "ABI-Subtitles")
         device = self.temp_settings.get("stt_device", "GPU/CUDA")
         
         # Step 1: Install Python Libraries (if missing)
@@ -752,8 +752,16 @@ class OnboardingWizard:
 
             engines = [
                 {
+                    "id": "ABI-Subtitles",
+                    "title": "ABI-Subtitles (External GPU Server - Recommended)",
+                    "desc": "Fastest transcription (~140x DirectML; a 20-hour audiobook in ~9 minutes). "
+                            "Standalone desktop app, downloaded and started separately; no Python packages "
+                            "or GPU memory used here.",
+                    "icon": "rocket_launch"
+                },
+                {
                     "id": "Parakeet ONNX",
-                    "title": "Parakeet ONNX (Recommended)",
+                    "title": "Parakeet ONNX (Built-in Engine)",
                     "desc": "Ultra-fast parallel sequencing. Transcribes ~20 hours in ~5 minutes on GPU. Small footprint.",
                     "icon": "bolt"
                 },
@@ -789,8 +797,25 @@ class OnboardingWizard:
     @ui.refreshable
     def render_installer_controls(self) -> None:
         """Isolated status and installer card to protect parent scroll containers."""
+        engine = self.temp_settings.get("stt_engine", "ABI-Subtitles")
+        if engine == "ABI-Subtitles":
+            ui.separator().classes('my-2')
+            with ui.card().classes('w-full p-4 bg-blue-50/50 border border-blue-100 rounded-xl gap-2'):
+                with ui.row().classes('items-center gap-2 text-blue-900 font-bold text-xs'):
+                    ui.icon('info', size='18px', color='blue')
+                    ui.label('ABI-Subtitles runs as a separate app')
+                ui.label(
+                    'Download, extract and launch ABI-Subtitles yourself; ABI-Pipeline connects to it '
+                    'over HTTP. You can set its folder or executable and its server URL later under '
+                    'Settings → Transcription Setup.'
+                ).classes('text-[11px] text-slate-600 leading-normal')
+                ui.link('Download ABI-Subtitles ↗',
+                        'https://audiobooksilluminated.com/downloads/',
+                        new_tab=True).classes('text-blue-600 hover:text-blue-800 font-bold underline text-xs')
+            return
+
         # Hardware Device target (Only visible if not text-only skip mode)
-        if self.temp_settings["stt_engine"] != "Text Only":
+        if engine != "Text Only":
             ui.separator().classes('my-2')
             ui.label('Select Hardware Acceleration Target').classes('text-xs font-bold text-slate-500 uppercase tracking-wider')
             
@@ -969,7 +994,7 @@ class OnboardingWizard:
                 ui.label('Transcription Engine:').classes('font-bold text-slate-500')
                 ui.label(self.temp_settings["stt_engine"]).classes('font-bold text-slate-800')
                 
-            if self.temp_settings["stt_engine"] != "Text Only":
+            if self.temp_settings["stt_engine"] not in ("Text Only", "ABI-Subtitles"):
                 with ui.row().classes('w-full justify-between py-1.5 border-b border-slate-200/60'):
                     ui.label('Hardware Target:').classes('font-bold text-slate-500')
                     ui.label(self.temp_settings["stt_device"]).classes('font-semibold')

@@ -11,6 +11,20 @@ if ! command -v python3 &> /dev/null; then
     exit 1
 fi
 
+VENV_DIR="$(pwd)/.venv"
+echo
+echo "This will install the dependencies needed for ABI-Pipeline in:"
+echo "  $VENV_DIR"
+echo "Estimated download/disk size is under 400 MB."
+read -r -p "Proceed? [Y/n]: " PROCEED
+PROCEED_LC=$(printf '%s' "$PROCEED" | tr '[:upper:]' '[:lower:]')
+if [ "$PROCEED_LC" = "n" ] || [ "$PROCEED_LC" = "no" ]; then
+    echo
+    echo "Setup cancelled. Nothing was installed."
+    exit 0
+fi
+echo
+
 # Create virtual environment if it doesn't exist
 if [ -d ".venv" ]; then
     echo "[INFO] Found an existing .venv folder. Upgrading dependencies..."
@@ -44,3 +58,12 @@ echo " Setup Completed Successfully!"
 echo " You can now start the application using ./start.sh"
 echo "==================================================="
 echo
+read -r -p "Launch ABI-Pipeline now? [Y/n]: " LAUNCH
+LAUNCH_LC=$(printf '%s' "$LAUNCH" | tr '[:upper:]' '[:lower:]')
+if [ "$LAUNCH_LC" != "n" ] && [ "$LAUNCH_LC" != "no" ]; then
+    if [ -f "start.sh" ]; then
+        ./start.sh
+    else
+        echo "[WARNING] start.sh not found next to setup.sh."
+    fi
+fi

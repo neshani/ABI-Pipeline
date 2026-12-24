@@ -322,20 +322,56 @@ def rescan_project_database_state(project_id: int, force: bool = False) -> None:
     touch_project(project_id)
 
 
-def render_transcription_step_view(project, books, start_transcribe_cb, stop_transcribe_cb):
-    with ui.card().classes('w-full border p-5 shadow-sm bg-white gap-3'):
-        with ui.row().classes('items-center gap-2'):
-            ui.icon('record_voice_over', size='sm', color='blue-500')
-            ui.label('Phase 1: Speech-to-Text Transcription').classes('text-sm font-bold text-slate-800')
-            
-        ui.label('The local STT pipeline scans and transcribes audiobook track files into chapter-level transcript.txt files.').classes('text-xs text-slate-500')
-        
-        with ui.row().classes('items-center gap-4 bg-blue-50/50 p-3 rounded-lg border border-blue-100/50 w-full mt-1'):
+def render_transcription_step_view(project, books, start_transcribe_cb, stop_transcribe_cb,
+                                   progress=None):
+    """Step 1: speech-to-text transcription — the first action of a project."""
+    progress = progress or {}
+    missing = progress.get("transcripts_missing") or []
+    transcribing = bool(progress.get("transcribing", False)
+                        or state.project_status == "Transcribing")
+    total = len(books)
+
+    if not missing and not transcribing:
+        with ui.card().classes(_step_card_style("done")):
+            with ui.row().classes('w-full items-center gap-2 flex-wrap min-w-0'):
+                _step_badge("1", "done")
+                ui.icon('record_voice_over', size='sm', color='emerald-600')
+                ui.label('Transcribe').classes('text-sm font-bold text-slate-800')
+                ui.label(f"All {total} volume(s) transcribed.").classes(
+                    'text-[10px] font-semibold text-emerald-700')
+        return
+
+    with ui.card().classes(_step_card_style("active")):
+        with ui.row().classes('w-full items-center gap-2 flex-wrap min-w-0'):
+            _step_badge("1", "active")
+            ui.icon('record_voice_over', size='sm', color='blue-600')
+            ui.label('Transcribe').classes('text-sm font-bold text-slate-800')
+            if transcribing:
+                ui.spinner(size='sm', color='blue')
+                ui.label('Transcribing audio files in background...').classes(
+                    'text-[10px] font-semibold text-blue-700 animate-pulse')
+                ui.label().classes('flex-1 min-w-2')
+                ui.button('Stop Transcription', icon='stop', color='red',
+                          on_click=lambda: stop_transcribe_cb(project.id)) \
+                    .classes('px-4 font-semibold text-xs')
+            else:
+                ui.label(f"{len(missing)} of {total} volume(s) still need a transcript").classes(
+                    'text-[10px] text-slate-500')
+
+        ui.label('The local STT pipeline scans and transcribes audiobook track files '
+                 'into chapter-level transcript.txt files.').classes('text-xs text-slate-500')
+
+        with ui.row().classes(
+                'w-full items-center gap-3 bg-blue-50/50 p-2 rounded-lg '
+                'border border-blue-100/50 min-w-0'):
             ui.icon('info', color='blue', size='sm')
-            ui.label(f'Active STT Config: {get_setting("stt_engine", "Parakeet ONNX")} | Device: {get_setting("stt_device", "GPU/CUDA")}').classes('text-xs font-semibold text-slate-700')
-            
+            ui.label(
+                f'Active STT Config: {get_setting("stt_engine", "ABI-Subtitles")} | '
+                f'Device: {get_setting("stt_device", "GPU/CUDA")}'
+            ).classes('text-xs font-semibold text-slate-700 min-w-0 truncate')
+
         # Contextual warning card dynamically bound to the pending restart state
-        with ui.card().classes('w-full bg-amber-50 border border-amber-200 p-4 rounded-xl gap-2 mt-1') \
+        with ui.card().classes('w-full bg-amber-50 border border-amber-200 p-3 rounded-xl gap-2') \
                 .bind_visibility_from(state, 'needs_restart'):
             with ui.row().classes('items-center gap-2 text-amber-900 font-bold text-xs'):
                 ui.icon('warning', size='18px', color='amber')
@@ -350,32 +386,21 @@ def render_transcription_step_view(project, books, start_transcribe_cb, stop_tra
                     await asyncio.sleep(1.5)
                     app.shutdown()
                 ui.button(
-                    'Shutdown App Safely', 
-                    icon='power_settings_new', 
+                    'Shutdown App Safely',
+                    icon='power_settings_new',
                     on_click=do_shutdown
                 ).classes('bg-amber-600 text-white font-semibold text-xs')
-            
-        with ui.row().classes('w-full justify-between items-center mt-2 pt-2 border-t border-slate-100'):
-            if state.project_status == "Transcribing":
-                with ui.row().classes('items-center gap-2'):
-                    ui.spinner(size='sm', color='blue')
-                    ui.label('Transcribing audio files in background...').classes('text-xs font-semibold text-blue-700 animate-pulse')
-                ui.button(
-                    'Stop Transcription', 
-                    icon='stop', 
-                    color='red', 
-                    on_click=lambda: stop_transcribe_cb(project.id)
-                ).classes('px-4 font-semibold text-xs')
-            else:
-                ui.label('Awaiting transcription pipeline initiation.').classes('text-xs font-semibold text-slate-400')
-                
+
+        if not transcribing:
+            with ui.row().classes(
+                    'w-full justify-between items-center gap-3 flex-wrap min-w-0'):
+                ui.label('Awaiting transcription pipeline initiation.').classes(
+                    'text-[10px] text-slate-400')
                 start_btn = ui.button(
-                    'Start Transcription', 
-                    icon='play_arrow', 
-                    color='positive',
+                    'Start Transcription',
+                    icon='play_arrow',
                     on_click=lambda: start_transcribe_cb(project.id)
-                ).classes('text-white font-bold text-xs px-5')
-                
+                ).classes('bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs px-4')
                 # Safe-guard action execution by binding its availability inversely to needs_restart
                 start_btn.bind_enabled_from(state, 'needs_restart', backward=lambda x: not x)
 
@@ -645,50 +670,226 @@ def render_pipeline_table(project, ordered_books, rows_by_id, dirs_by_id,
                                     'volumes skip it.')
 
 
-def render_run_bar(project, ordered_books, rows_by_id, *, start_pipeline_cb,
-                   stop_cb, refresh):
-    """The one action: what to run, for which volumes, and roughly how long.
+def _step_card_style(step_state: str) -> str:
+    base = 'w-full border shadow-sm p-3 gap-2 '
+    if step_state == "active":
+        return base + 'bg-white border-blue-200'
+    if step_state == "done":
+        return base + 'bg-emerald-50/50 border-emerald-200'
+    return base + 'bg-slate-50/70 border-slate-200'
 
-    Scope is the checkbox column and nothing else: ticked volumes narrow the run,
-    nothing ticked means the whole project. An earlier version also had a
-    "selected volumes" dropdown, which meant ticking a box changed nothing until
-    you noticed the second control - the same two-controls-one-decision mistake
-    as the old mode select.
+
+def _step_badge(number: str, step_state: str) -> None:
+    style = ('w-6 h-6 rounded-full text-[11px] font-black flex items-center '
+             'justify-center shrink-0 ')
+    if step_state == "active":
+        style += 'bg-primary text-white'
+    elif step_state == "done":
+        style += 'bg-emerald-500 text-white'
+    else:
+        style += 'bg-slate-200 text-slate-500'
+    ui.label(number).classes(style)
+
+
+def _open_characters_tab() -> None:
+    """Switch the project workspace to the Characters tab."""
+    callback = getattr(state, "select_project_tab_cb", None)
+    if callback is None:
+        ui.notify("Open the Characters tab from the bar above.", type="info")
+        return
+    try:
+        callback("Characters")
+    except Exception as ex:
+        state.add_console_log(f"[Dashboard] Could not open Characters tab: {ex}")
+
+
+def _dashboard_progress(project, ordered_books, rows_by_id) -> dict:
+    """Project-level stage state driving the stepped dashboard.
+
+    Everything is derived from the per-volume snapshots the table already
+    computes, plus one batched read of the character profiles. Nothing new is
+    persisted: a refresh recomputes the same picture from disk and the database.
+    """
+    from services import pipeline_status
+    from services import description_runner
+
+    transcripts_missing = [
+        b for b in ordered_books
+        if ((rows_by_id[b.id].get("transcript") or {}).get("state") != "ok")]
+    transcripts_ready = not transcripts_missing
+    prompt_needing = [b for b in ordered_books
+                      if pipeline_status.needs_work(rows_by_id[b.id], "prompts")]
+    prompts_exist = any(
+        int((rows_by_id[b.id].get("prompts") or {}).get("rows") or 0) > 0
+        for b in ordered_books)
+    images_done = sum(int((rows_by_id[b.id].get("images") or {}).get("done") or 0)
+                      for b in ordered_books)
+    images_expected = sum(int((rows_by_id[b.id].get("images") or {}).get("expected") or 0)
+                          for b in ordered_books)
+
+    threshold = int(getattr(state, "bulk_threshold", 0) or 0)
+    try:
+        characters = description_runner.coverage_summary(project.id, threshold)
+    except Exception as ex:
+        state.add_console_log(f"[Dashboard] Could not count characters: {ex}")
+        characters = {"total": 0, "needs": 0, "described": 0}
+
+    transcribing = bool(state.project_status == "Transcribing")
+    prompts_running = bool(getattr(state, "pipeline_active", False)
+                           or getattr(state, "prompt_gen_active", False)
+                           or getattr(state, "analysis_active", False))
+    images_running = bool(getattr(state, "image_gen_active", False)
+                          or state.project_status == "Rendering Images")
+
+    if transcribing or not transcripts_ready:
+        active_step = 1
+    elif prompts_running or prompt_needing:
+        active_step = 2
+    elif images_running:
+        active_step = 4
+    elif prompts_exist and characters["total"] > 0 and characters["needs"] > 0:
+        active_step = 3
+    elif prompts_exist and images_done < images_expected:
+        active_step = 4
+    else:
+        active_step = None
+
+    return {
+        "transcripts_missing": transcripts_missing,
+        "transcripts_ready": transcripts_ready,
+        "transcribing": transcribing,
+        "prompt_needing": prompt_needing,
+        "prompts_exist": prompts_exist,
+        "images_done": images_done,
+        "images_expected": images_expected,
+        "characters": characters,
+        "prompts_running": prompts_running,
+        "images_running": images_running,
+        "active_step": active_step,
+    }
+
+
+def render_chunk_size_control(project, ordered_books, refresh, *, disabled=False):
+    """Words-per-shot control for the prompt step, with its invalidation scope."""
+    from services import pipeline_manifest
+    from services import pipeline_status
+
+    def handle_chunk_size_change(val: int):
+        if not val or val < 50:
+            val = 50
+        state.playground_chunk_size = int(val)
+        from services.project_settings import save_project_settings_to_disk
+        if state.active_project_id:
+            save_project_settings_to_disk(state.active_project_id)
+        state._stats_cache.clear()
+        pipeline_status.clear_cache()
+        if hasattr(state, "stats_refresh_callback") and state.stats_refresh_callback:
+            try:
+                state.stats_refresh_callback()
+            except Exception as ex:
+                state.add_console_log(f"[Dashboard] Error refreshing stats: {ex}")
+        ui.notify(f"Words per shot: {val}.", type="info")
+        refresh()
+
+    # The blast radius is real (pipeline_manifest.check refuses a mismatch
+    # rather than mixing two coordinate systems), so it is stated here instead
+    # of being discovered as a red cell later.
+    affected = 0
+    for b in ordered_books:
+        manifest = pipeline_manifest.read(
+            Path(get_setting("output_dir", "./output")).resolve()
+            / project.name / b.name)
+        if manifest.get("chunk_words") not in (None, state.playground_chunk_size):
+            affected += 1
+
+    with ui.row().classes(
+            'w-full items-center gap-3 bg-slate-50 p-2 rounded-lg border min-w-0'):
+        ui.icon('straighten', size='sm', color='slate-400')
+        with ui.column().classes('gap-0 flex-1 min-w-0'):
+            ui.label('Chunk size (words per shot)').classes('text-xs font-bold text-slate-700')
+            helper = 'Higher numbers mean fewer images; lower numbers mean more images.'
+            if affected:
+                helper += (f' Changing it invalidates the shot plan and prompts for '
+                           f'{affected} volume(s).')
+            ui.label(helper).classes(
+                'text-[9px] text-slate-500 leading-normal whitespace-normal')
+        number_input = ui.number(
+            value=state.playground_chunk_size, min=50, max=2000, step=50,
+            on_change=lambda e: handle_chunk_size_change(e.value)) \
+            .classes('w-44 bg-white').props('outlined dense suffix="words"')
+        if disabled:
+            number_input.disable()
+        number_input.tooltip('Words grouped into each shot. Higher numbers make '
+                             'larger shots and fewer images.')
+
+
+def render_run_bar(project, ordered_books, rows_by_id, *, start_pipeline_cb,
+                   stop_cb, refresh, progress):
+    """Step 2: generate prompts — chunk size, scope, estimate and primary action.
+
+    Prompts are the only pipeline stage, so the old one-stage checkbox is gone.
+    Scope is the table's checkbox column; locked until every volume has a
+    transcript. Volumes with stale or missing prompts are always picked up
+    automatically, so re-running up-to-date work is handled by Rollback.
     """
     from services import pipeline_status
 
-    running = bool(getattr(state, "pipeline_active", False)
-                   or getattr(state, "prompt_gen_active", False)
-                   or getattr(state, "analysis_active", False))
+    if not progress.get("transcripts_ready", True):
+        missing = progress.get("transcripts_missing") or []
+        detail = ('Transcription in progress — prompts unlock once all transcripts are ready.'
+                  if progress.get("transcribing")
+                  else f"{len(missing)} volume(s) still need a transcript before prompts can run.")
+        with ui.card().classes(_step_card_style("pending")):
+            with ui.row().classes('w-full items-center gap-2 min-w-0 flex-wrap'):
+                _step_badge("2", "pending")
+                ui.icon('edit_note', size='sm', color='slate-400')
+                ui.label('Generate prompts').classes(
+                    'text-sm font-bold text-slate-500')
+                ui.label(detail).classes(
+                    'text-[10px] text-slate-400 min-w-0 whitespace-normal')
+        return
+
+    running = progress["prompts_running"]
     selected_ids = set(state.pipeline_selected_books or [])
 
     def clear_selection():
         state.pipeline_selected_books = []
         refresh()
 
-    with ui.card().classes('w-full border shadow-sm bg-white p-3 gap-2'):
-        with ui.row().classes('w-full items-center gap-3 flex-wrap min-w-0'):
-            ui.icon('play_circle', size='sm', color='blue-500')
-            ui.label('Run').classes('text-xs font-bold text-slate-700')
-            if selected_ids:
-                ui.label(f'{len(selected_ids)} of {len(ordered_books)} volumes selected') \
-                    .classes('text-[10px] font-semibold text-blue-700')
-                ui.button('Clear', icon='close', on_click=lambda: clear_selection()) \
-                    .props('flat dense').classes('text-[10px] text-slate-500 -ml-1')
-            else:
-                ui.label(f'all {len(ordered_books)} volumes').classes(
-                    'text-[10px] text-slate-500')
+    pool = ([b for b in ordered_books if b.id in selected_ids]
+            if selected_ids else list(ordered_books))
+    needed = [b for b in pool
+              if pipeline_status.needs_work(rows_by_id[b.id], "prompts")]
+    runnable = [b for b in needed
+                if pipeline_status.can_run(rows_by_id[b.id], "prompts")]
+    waiting = len(needed) - len(runnable)
 
-            def toggle_force(value):
-                state.pipeline_run_force = bool(value)
+    minutes = sum(pipeline_status.estimate_minutes(
+        "prompts", rows_by_id[b.id]["words"]) for b in runnable)
+    volume_count = len(runnable)
+    resuming = any(
+        (rows_by_id[b.id].get("prompts") or {}).get("state") == "partial"
+        for b in runnable)
 
-            ui.checkbox('Even if current', value=bool(getattr(state, "pipeline_run_force", False)),
-                        on_change=lambda e: toggle_force(e.value)) \
-                .props('dense').classes('text-[10px] text-slate-600').tooltip(
-                'Re-run stages that are already up to date. Off (the default) only '
-                'does outstanding work.')
+    def start_chosen():
+        if not volume_count:
+            ui.notify("Nothing in scope needs running.", type="info")
+            return
+        # The selection *is* the scope, so it is always passed explicitly when
+        # non-empty; None means "the whole project".
+        scope_ids = [b.id for b in pool] if selected_ids else None
+        start_pipeline_cb(project.id, scope_ids, ["prompts"], False)
 
-            ui.label().classes('flex-1 min-w-2')
+    all_ready = not progress["prompt_needing"]
+    card_state = "active" if (running or not all_ready) else "done"
+    badge_state = "done" if (all_ready and not running) else "active"
+
+    with ui.card().classes(_step_card_style(card_state)):
+        with ui.row().classes('w-full items-center gap-2 flex-wrap min-w-0'):
+            _step_badge("2", badge_state)
+            ui.icon('edit_note', size='sm').classes(
+                'text-emerald-600' if badge_state == 'done' else 'text-blue-600')
+            ui.label('Generate prompts').classes('text-sm font-bold text-slate-800')
             if running:
                 ui.spinner(size='sm', color='blue')
                 # Bound rather than passed as text: the dashboard is only
@@ -700,86 +901,141 @@ def render_run_bar(project, ordered_books, rows_by_id, *, start_pipeline_cb,
                     'truncate min-w-0 max-w-[22rem]') \
                     .bind_text_from(state, 'pipeline_progress_line',
                                     backward=lambda v: v or 'Working...')
+                ui.label().classes('flex-1 min-w-2')
                 ui.button('Stop', icon='stop', on_click=lambda: stop_cb(project.id)) \
                     .classes('bg-rose-600 text-white text-xs font-bold px-4')
-
-        pool = ([b for b in ordered_books if b.id in selected_ids]
-                if selected_ids else list(ordered_books))
-        force = bool(getattr(state, "pipeline_run_force", False))
-
-        needed = {}
-        for stage in PIPELINE_STAGES:
-            # ``needed`` is what the button promises: everything that would do work
-            # in this run, for the volumes in scope.
-            needed[stage] = [b for b in pool
-                             if force or pipeline_status.needs_work(rows_by_id[b.id], stage)]
-
-        wanted = [s for s in (state.pipeline_run_stages or list(PIPELINE_STAGES))
-                  if s in needed]
-
-        def toggle_stage(stage: str, value: bool) -> None:
-            chosen = set(state.pipeline_run_stages or PIPELINE_STAGES)
-            if value:
-                chosen.add(stage)
+            elif all_ready:
+                ui.label(f"Prompts ready for all {len(ordered_books)} volume(s).").classes(
+                    'text-[10px] font-semibold text-emerald-700')
             else:
-                chosen.discard(stage)
-            state.pipeline_run_stages = [s for s in PIPELINE_STAGES if s in chosen]
-            refresh()
+                ui.label(
+                    f"{len(progress['prompt_needing'])} of {len(ordered_books)} "
+                    "volume(s) need prompts"
+                ).classes('text-[10px] text-slate-500')
 
-        with ui.row().classes('w-full items-center gap-3 flex-wrap min-w-0'):
-            for stage in PIPELINE_STAGES:
-                group = needed.get(stage, [])
-                minutes = sum(pipeline_status.estimate_minutes(
-                    stage, rows_by_id[b.id]["words"]) for b in group)
-                box = ui.checkbox(_STAGE_TITLE[stage], value=(stage in wanted),
-                                  on_change=lambda e, s=stage: toggle_stage(s, bool(e.value)))
-                box.classes('text-[11px] text-slate-700').props('dense')
-                box.tooltip(_STAGE_HINT[stage])
-                if group:
-                    ui.label(f"{len(group)} · {_fmt_minutes(minutes)}").classes(
-                        'text-[9px] -ml-2 text-slate-500')
-                else:
-                    ui.label("up to date").classes('text-[9px] -ml-2 text-emerald-600')
+        if running:
+            pass
+        elif not all_ready:
+            with ui.row().classes('w-full items-center gap-3 flex-wrap min-w-0'):
+                label = ('Resume' if resuming else 'Generate prompts')
+                if volume_count:
+                    label += (f" · {volume_count} volume"
+                              f"{'s' if volume_count != 1 else ''} · {_fmt_minutes(minutes)}")
+                button = ui.button(label, icon='play_arrow', on_click=start_chosen)
+                button.classes(
+                    'bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold px-3')
+                if volume_count == 0:
+                    button.disable()
+                if waiting:
+                    ui.label(
+                        f"{waiting} volume(s) are waiting for a transcript."
+                    ).classes('text-[9px] text-amber-600')
+                elif volume_count == 0:
+                    ui.label("Nothing in scope needs running.").classes(
+                        'text-[9px] text-amber-600')
 
-            ui.label().classes('flex-1 min-w-2')
+        # Options drawer: scope summary + chunk size. Hidden until opened so the
+        # default path stays one primary button.
+        with ui.expansion('Options', icon='tune').classes(
+                'w-full text-[10px] text-slate-500').props('dense'):
+            with ui.column().classes('w-full gap-2 pt-1'):
+                with ui.row().classes('w-full items-center gap-2 flex-wrap min-w-0'):
+                    if selected_ids:
+                        ui.label(
+                            f"Scope: {len(selected_ids)} of {len(ordered_books)} "
+                            "volumes selected"
+                        ).classes('text-[10px] font-semibold text-blue-700')
+                        ui.button('Clear', icon='close', on_click=clear_selection) \
+                            .props('flat dense').classes('text-[10px] text-slate-500 -ml-1')
+                    else:
+                        ui.label(f"Scope: all {len(ordered_books)} volumes").classes(
+                            'text-[10px] text-slate-600')
+                    ui.label('Tick volumes in the table below to narrow the run.').classes(
+                        'text-[9px] text-slate-400')
+                render_chunk_size_control(project, ordered_books, refresh,
+                                          disabled=running)
 
-            total = sum(pipeline_status.estimate_minutes(
-                stage, rows_by_id[b.id]["words"])
-                for stage in wanted for b in needed.get(stage, []))
-            volume_count = len({b.id for stage in wanted
-                                for b in needed.get(stage, [])})
-            resuming = any(
-                (rows_by_id[b.id].get(stage) or {}).get("state") == "partial"
-                for stage in wanted for b in needed.get(stage, []))
-
-            def start_chosen():
-                if not volume_count:
-                    ui.notify("Nothing in scope needs running.", type="info")
-                    return
-                # The selection *is* the scope, so it is always passed explicitly
-                # when non-empty; None means "the whole project".
-                scope_ids = [b.id for b in pool] if selected_ids else None
-                start_pipeline_cb(project.id, scope_ids, wanted,
-                                  bool(getattr(state, "pipeline_run_force", False)))
-
-            label = ('Resume' if resuming else 'Run')
-            if volume_count:
-                label += f" · {volume_count} volume{'s' if volume_count != 1 else ''} · {_fmt_minutes(total)}"
-            button = ui.button(label, icon='play_arrow', on_click=start_chosen)
-            button.classes('bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold px-3')
-            if running or not wanted or volume_count == 0:
-                button.disable()
-
-        if selected_ids and not volume_count:
-            ui.label('The selected volumes have nothing outstanding. Tick "Even if '
-                     'current" to re-run a stage anyway.').classes(
+        if selected_ids and not volume_count and not running and all_ready:
+            ui.label('The selected volumes have nothing outstanding.').classes(
                 'text-[9px] text-amber-600')
 
 
+def render_character_step(project, ordered_books, progress):
+    """Step 3: character descriptions — a nudge, never a gate."""
+    prompts_exist = progress["prompts_exist"]
+    chars = progress["characters"]
+    total, needs = chars["total"], chars["needs"]
+    active_step = progress["active_step"]
+
+    if not prompts_exist:
+        with ui.card().classes(_step_card_style("pending")):
+            with ui.row().classes('w-full items-center gap-2 min-w-0 flex-wrap'):
+                _step_badge("3", "pending")
+                ui.icon('face', size='sm', color='slate-400')
+                ui.label('Character descriptions').classes(
+                    'text-sm font-bold text-slate-500')
+                ui.label('Unlocks after prompts are generated — bracketed character '
+                         'tags are scanned automatically.').classes(
+                    'text-[10px] text-slate-400 min-w-0 whitespace-normal')
+        return
+
+    if total == 0:
+        with ui.card().classes(_step_card_style("pending")):
+            with ui.row().classes('w-full items-center gap-2 min-w-0 flex-wrap'):
+                _step_badge("3", "pending")
+                ui.icon('face', size='sm', color='slate-500')
+                ui.label('Character descriptions').classes(
+                    'text-sm font-bold text-slate-700')
+                ui.label('No bracketed character tags were found in your prompts.').classes(
+                    'text-[10px] text-slate-500')
+                ui.label().classes('flex-1 min-w-2')
+                ui.button('Open Characters', icon='face', on_click=_open_characters_tab) \
+                    .props('flat dense').classes('text-[10px] text-slate-500')
+        return
+
+    if needs > 0:
+        is_active = (active_step == 3)
+        with ui.card().classes(_step_card_style("active" if is_active else "pending")):
+            with ui.row().classes('w-full items-center gap-2 flex-wrap min-w-0'):
+                _step_badge("3", "active" if is_active else "pending")
+                ui.icon('face', size='sm').classes(
+                    'text-blue-600' if is_active else 'text-slate-500')
+                ui.label('Character descriptions').classes(
+                    'text-sm font-bold text-slate-800')
+                ui.label(f"{needs} of {total} characters need descriptions").classes(
+                    'text-[10px] text-slate-500').tooltip(
+                    'Counts characters with no extractable traits (or no sex) at '
+                    'the current Fill Descriptions threshold.')
+                ui.label().classes('flex-1 min-w-2')
+                if is_active:
+                    ui.button('Open Characters', icon='face',
+                              on_click=_open_characters_tab) \
+                        .classes('bg-blue-600 hover:bg-blue-700 text-white '
+                                 'text-xs font-bold px-3')
+                else:
+                    ui.button('Open Characters', icon='face',
+                              on_click=_open_characters_tab) \
+                        .props('outline').classes('text-xs font-semibold px-3')
+            ui.label('Descriptions keep faces, builds and clothing consistent across '
+                     'images. They are optional — you can still render with '
+                     'placeholder looks.').classes(
+                'text-[10px] text-slate-500 leading-normal')
+    else:
+        with ui.card().classes(_step_card_style("done")):
+            with ui.row().classes('w-full items-center gap-2 flex-wrap min-w-0'):
+                _step_badge("3", "done")
+                ui.icon('face', size='sm', color='emerald-600')
+                ui.label('Character descriptions').classes(
+                    'text-sm font-bold text-slate-800')
+                ui.label(f"All {total} characters have descriptions.").classes(
+                    'text-[10px] font-semibold text-emerald-700')
+                ui.label().classes('flex-1 min-w-2')
+                ui.button('Open Characters', icon='face', on_click=_open_characters_tab) \
+                    .props('flat dense').classes('text-[10px] text-slate-500')
+
+
 def render_pipeline_settings(project, ordered_books, refresh):
-    """Overrides: the shot planner, the chunk size, and their blast radius."""
-    from services import pipeline_manifest
-    from services import pipeline_status
+    """Overrides: the shot planner and per-volume shot modes."""
     from services import prompt_library as _pl
 
     shot_mode_options = {
@@ -827,51 +1083,10 @@ def render_pipeline_settings(project, ordered_books, refresh):
                                       handle_book_shot_mode(bn, e.value)) \
                             .classes('w-60').props('dense outlined')
 
-            def handle_chunk_size_change(val: int):
-                if not val or val < 50:
-                    val = 50
-                state.playground_chunk_size = int(val)
-                from services.project_settings import save_project_settings_to_disk
-                if state.active_project_id:
-                    save_project_settings_to_disk(state.active_project_id)
-                state._stats_cache.clear()
-                pipeline_status.clear_cache()
-                if hasattr(state, "stats_refresh_callback") and state.stats_refresh_callback:
-                    try:
-                        state.stats_refresh_callback()
-                    except Exception as ex:
-                        state.add_console_log(f"[Dashboard] Error refreshing stats: {ex}")
-                refresh()
-                ui.notify(f"Words per shot: {val}.", type="info")
-
-            # The blast radius is real (pipeline_manifest.check refuses a mismatch
-            # rather than mixing two coordinate systems), so it is stated here
-            # instead of being discovered as a red cell later.
-            affected = 0
-            for b in ordered_books:
-                manifest = pipeline_manifest.read(
-                    Path(get_setting("output_dir", "./output")).resolve()
-                    / project.name / b.name)
-                if manifest.get("chunk_words") not in (None, state.playground_chunk_size):
-                    affected += 1
-
-            with ui.row().classes('w-full items-center gap-3'):
-                ui.icon('wrap_text', size='sm', color='slate-400')
-                with ui.column().classes('gap-0 flex-1'):
-                    ui.label('Words per shot').classes('text-xs font-bold text-slate-700')
-                    detail = ('How much text one image covers. Smaller means more images.')
-                    if affected:
-                        detail += (f' Changing it invalidates the shot plan and the '
-                                   f'prompts for {affected} volume(s).')
-                    ui.label(detail).classes('text-[9px] text-slate-500 leading-normal')
-                ui.number(value=state.playground_chunk_size, min=50, max=2000, step=50,
-                          on_change=lambda e: handle_chunk_size_change(e.value)) \
-                    .classes('w-48 bg-white').props('outlined dense suffix="words"')
-
 
 def render_dashboard_view(project, books, *, start_transcribe_cb, stop_cb,
                           start_analysis_cb, start_pipeline_cb, start_image_gen_cb):
-    """The Dashboard tab: transcripts, the volume table, the run bar, overrides."""
+    """The Dashboard tab: the four stepped actions, volume table, and overrides."""
     from services import pipeline_status
     from services.character_manager import ensure_book_orders
 
@@ -894,47 +1109,59 @@ def render_dashboard_view(project, books, *, start_transcribe_cb, stop_cb,
             )
         return rows_by_id, dirs_by_id
 
-    missing = [b for b in ordered_books
-               if not (output_base / project.name / b.name / "transcript.txt").exists()]
-    if missing or state.project_status == "Transcribing":
-        render_transcription_step_view(project, ordered_books, start_transcribe_cb, stop_cb)
-    else:
-        with ui.row().classes('w-full items-center gap-2 px-1'):
-            ui.icon('check_circle', size='14px', color='emerald-500')
-            ui.label(f'{len(ordered_books)} volumes transcribed.').classes(
-                'text-[10px] text-slate-500')
-
     @ui.refreshable
     def dashboard_body():
         rows_by_id, dirs_by_id = build_rows()
+        progress = _dashboard_progress(project, ordered_books, rows_by_id)
 
         total_words = sum(rows_by_id[b.id]["words"] for b in ordered_books)
-        # Same sum the Run button promises: every stage, for every volume that
-        # still needs it.
+        # Same sum the prompt button promises: for every volume that still needs it.
         outstanding = sum(
-            pipeline_status.estimate_minutes(stage, rows_by_id[b.id]["words"])
-            for stage in PIPELINE_STAGES
+            pipeline_status.estimate_minutes("prompts", rows_by_id[b.id]["words"])
             for b in ordered_books
-            if pipeline_status.needs_work(rows_by_id[b.id], stage))
+            if pipeline_status.needs_work(rows_by_id[b.id], "prompts"))
+
+        active_step = progress["active_step"]
+        chars = progress["characters"]
+        images_left = max(0, progress["images_expected"] - progress["images_done"])
+        if active_step == 1:
+            if progress["transcribing"]:
+                summary_line = "Transcription in progress..."
+            else:
+                summary_line = (f"{len(progress['transcripts_missing'])} of "
+                                f"{len(ordered_books)} volumes need transcripts")
+        elif outstanding:
+            summary_line = f"{_fmt_minutes(outstanding)} of prompt work outstanding"
+        elif active_step == 3:
+            summary_line = f"{chars['needs']} of {chars['total']} characters need descriptions"
+        elif active_step == 4 and images_left:
+            summary_line = f"{images_left} image{'s' if images_left != 1 else ''} left to render"
+        else:
+            summary_line = "Everything is generated."
 
         with ui.row().classes('w-full items-center gap-3 flex-wrap min-w-0'):
             with ui.column().classes('gap-0 flex-1 min-w-0'):
                 ui.label(f'{len(ordered_books)} volumes · {total_words:,} words').classes(
                     'text-sm font-bold text-slate-800')
-                ui.label(_fmt_minutes(outstanding) + ' of work outstanding'
-                         if outstanding else 'Everything is generated.').classes(
-                    'text-[10px] ' + ('text-amber-600 font-semibold' if outstanding
+                ui.label(summary_line).classes(
+                    'text-[10px] ' + ('text-amber-600 font-semibold'
+                                      if active_step is not None
                                       else 'text-emerald-600'))
 
         render_transcript_approval_banner(project, ordered_books, output_base,
                                           dashboard_body.refresh)
 
-        # The action sits above the table: with a long series the table runs past
-        # the fold, and a Run button nobody can see is the problem this dashboard
-        # is replacing.
+        # Progressive steps sit above the table: the actions must be visible
+        # without scrolling past a long series. Only the active step carries a
+        # primary button; later steps unlock as prerequisites appear.
+        render_transcription_step_view(project, ordered_books, start_transcribe_cb,
+                                       stop_cb, progress=progress)
         render_run_bar(project, ordered_books, rows_by_id,
                        start_pipeline_cb=start_pipeline_cb, stop_cb=stop_cb,
-                       refresh=dashboard_body.refresh)
+                       refresh=dashboard_body.refresh, progress=progress)
+        render_character_step(project, ordered_books, progress)
+        render_image_gen_step_view(project, ordered_books, start_image_gen_cb,
+                                   stop_cb, progress=progress)
 
         render_pipeline_table(project, ordered_books, rows_by_id, dirs_by_id,
                               start_pipeline_cb=start_pipeline_cb,
@@ -945,53 +1172,118 @@ def render_dashboard_view(project, books, *, start_transcribe_cb, stop_cb,
 
     dashboard_body()
 
-    # Phase 3: rendering. Always present - it is a thing to do, not a phase to
-    # arrive at, and the resume behaviour lives in the filenames.
-    render_image_gen_step_view(project, ordered_books, start_image_gen_cb, stop_cb)
 
+def render_image_gen_step_view(project, books, start_image_gen_cb, stop_transcribe_cb,
+                               progress=None):
+    """Step 4: render images — gated on prompts, with style, render and stop."""
+    progress = progress or {}
+    prompts_exist = progress.get("prompts_exist", False)
+    images_done = progress.get("images_done", 0)
+    images_expected = progress.get("images_expected", 0)
+    images_running = bool(progress.get("images_running", False)
+                          or state.project_status == "Rendering Images")
+    active_step = progress.get("active_step")
+    chars = progress.get("characters") or {"total": 0, "needs": 0, "described": 0}
+    images_left = max(0, images_expected - images_done)
+    images_complete = images_expected > 0 and images_left == 0
 
-def render_image_gen_step_view(project, books, start_image_gen_cb, stop_transcribe_cb):
-    with ui.card().classes('w-full border p-5 shadow-sm bg-white gap-3'):
-        with ui.row().classes('items-center gap-2'):
-            ui.icon('image', size='sm', color='amber-500')
-            ui.label('Phase 3: ComfyUI Image Generation').classes('text-sm font-bold text-slate-800')
-            
-        ui.label('Render image batches via ComfyUI. Visual style settings and base workflows can be adjusted inside the Style & Workflows tab.').classes('text-xs text-slate-500')
-        
-        # Style preset configuration split - Uses the visual StyleChooserModal directly!
-        with ui.row().classes('w-full items-center gap-3 bg-slate-50 p-3 rounded-lg border mt-1'):
-            ui.icon('brush', size='sm', color='slate-500')
-            with ui.column().classes('gap-0 flex-1'):
-                ui.label('Active Visual Style Preset').classes('text-xs font-bold text-slate-700')
-                ui.label('Selected style controls prompt prefixes and generation workflows.').classes('text-[9px] text-slate-500')
-            
-            with ui.row().classes('items-center gap-2'):
-                ui.label().classes('text-xs font-bold text-blue-600 bg-white border px-3 py-1.5 rounded').bind_text_from(state, 'style_selected_preset')
-                ui.button(
-                    'Choose Style', 
-                    icon='search', 
-                    on_click=lambda: open_style_chooser_modal_globally()
-                ).classes('bg-slate-700 text-white text-xs h-9 font-semibold')
+    if not prompts_exist:
+        with ui.card().classes(_step_card_style("pending")):
+            with ui.row().classes('w-full items-center gap-2 min-w-0 flex-wrap'):
+                _step_badge("4", "pending")
+                ui.icon('image', size='sm', color='slate-400')
+                ui.label('Render images').classes('text-sm font-bold text-slate-500')
+                ui.label('Generate prompts first — rendering unlocks once at least '
+                         'one volume has prompts.').classes(
+                    'text-[10px] text-slate-400 min-w-0 whitespace-normal')
+        return
 
-        with ui.row().classes('w-full justify-between items-center mt-2 pt-2 border-t border-slate-100'):
-            if state.project_status == "Rendering Images":
-                with ui.row().classes('items-center gap-2'):
-                    ui.spinner(size='sm', color='amber')
-                    ui.label('Rendering images in background...').classes('text-xs font-semibold text-amber-700 animate-pulse')
-                ui.button(
-                    'Stop Rendering', 
-                    icon='stop', 
-                    color='red', 
-                    on_click=lambda: stop_transcribe_cb(project.id)
-                ).classes('px-4 font-semibold text-xs')
+    if images_running or active_step == 4:
+        card_state, badge_state = "active", "active"
+    elif images_complete:
+        card_state, badge_state = "done", "done"
+    else:
+        card_state, badge_state = "pending", "pending"
+
+    with ui.card().classes(_step_card_style(card_state)):
+        with ui.row().classes('w-full items-center gap-2 flex-wrap min-w-0'):
+            _step_badge("4", badge_state)
+            ui.icon('image', size='sm').classes(
+                'text-amber-500' if badge_state != 'pending' else 'text-slate-500')
+            ui.label('Render images').classes('text-sm font-bold text-slate-800')
+            if images_running:
+                ui.spinner(size='sm', color='amber')
+                ui.label('Rendering images in background...').classes(
+                    'text-[10px] font-semibold text-amber-700 animate-pulse')
+            elif images_complete:
+                ui.label(f"All {images_expected} images rendered.").classes(
+                    'text-[10px] font-semibold text-emerald-700')
+            elif images_expected:
+                ui.label(f"{images_done} of {images_expected} images rendered").classes(
+                    'text-[10px] text-slate-500')
             else:
-                ui.label('Batch prompts ready. Initiates automated image renderings.').classes('text-xs font-semibold text-slate-400')
-                ui.button(
-                    'Render Images', 
-                    icon='play_circle_filled', 
-                    color='positive',
-                    on_click=lambda: start_image_gen_cb(project.id) if start_image_gen_cb else None
-                ).classes('text-white font-bold text-xs px-5')
+                ui.label('Batch prompts ready.').classes('text-[10px] text-slate-500')
+
+        # Style preset row - opens the same visual StyleChooserModal as before.
+        with ui.row().classes(
+                'w-full items-center gap-3 bg-slate-50 p-2 rounded-lg border min-w-0'):
+            ui.icon('brush', size='sm', color='slate-500')
+            with ui.column().classes('gap-0 flex-1 min-w-0'):
+                ui.label('Visual Style Preset').classes('text-xs font-bold text-slate-700')
+                ui.label('Controls prompt prefixes and generation workflows.').classes(
+                    'text-[9px] text-slate-500')
+            with ui.row().classes('items-center gap-2 shrink-0'):
+                ui.label().classes(
+                    'text-[10px] font-bold text-blue-600 bg-white border px-2 py-1 '
+                    'rounded truncate max-w-[12rem]'
+                ).bind_text_from(state, 'style_selected_preset')
+                ui.button('Choose Style', icon='search',
+                          on_click=lambda: open_style_chooser_modal_globally()) \
+                    .classes('bg-slate-700 text-white text-xs h-8 font-semibold')
+
+        # Non-blocking warning about characters still missing descriptions.
+        if not images_running and chars.get("total", 0) > 0 and chars.get("needs", 0) > 0:
+            with ui.row().classes(
+                    'w-full items-center gap-2 bg-amber-50 p-2 rounded-lg '
+                    'border border-amber-200 min-w-0 flex-wrap'):
+                ui.icon('warning', size='16px').classes('text-amber-600 shrink-0')
+                ui.label(
+                    f"{chars['needs']} character(s) have no description yet — they "
+                    "will render with placeholder looks."
+                ).classes('text-[10px] text-amber-800 flex-1 min-w-0 whitespace-normal')
+                ui.button('Open Characters', icon='face', on_click=_open_characters_tab) \
+                    .props('flat dense').classes('text-[10px] font-semibold text-amber-800')
+
+        with ui.row().classes(
+                'w-full justify-between items-center gap-3 flex-wrap min-w-0'):
+            if images_running:
+                ui.label(
+                    f"{images_left} image(s) still to render." if images_left
+                    else 'Finishing render batch...'
+                ).classes('text-[10px] text-slate-500')
+                ui.button('Stop Rendering', icon='stop', color='red',
+                          on_click=lambda: stop_transcribe_cb(project.id)) \
+                    .classes('px-4 font-semibold text-xs')
+            elif images_complete:
+                ui.label('Nothing left to render for the current prompts.').classes(
+                    'text-[10px] text-emerald-700 font-semibold')
+            else:
+                ui.label(
+                    f"{images_left} image(s) left to render." if images_expected
+                    else 'Batch prompts ready. Initiates automated image renderings.'
+                ).classes('text-[10px] text-slate-500')
+                render_btn = ui.button(
+                    'Render Images' if active_step == 4 else 'Render anyway',
+                    icon='play_circle_filled',
+                    on_click=lambda: start_image_gen_cb(project.id) if start_image_gen_cb else None,
+                )
+                if active_step == 4:
+                    render_btn.classes(
+                        'bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs px-5')
+                else:
+                    render_btn.props('outline').classes(
+                        'text-xs font-semibold px-4').tooltip(
+                        'Render now; characters without descriptions use placeholder looks.')
 
 
 def render_source_text_tab(project, books):
@@ -1623,12 +1915,46 @@ def render_project_tabs(
                 state.packager_playground = PackagerPlayground(project.id, project.name)
             state.packager_playground.render(project, books)
 
+    tab_switch_guard = {"programmatic": False}
+
     def handle_tab_change(e):
         state.active_project_tab = e.value
+        if tab_switch_guard["programmatic"]:
+            return
         if e.value == 'Style & Workflows':
             from ui.pages.project.style_playground import sync_style_playground_state
             sync_style_playground_state(project.name)
         render_active_panel.refresh()
+
+    def open_project_tab(name: str) -> None:
+        """Switch tabs from inside another panel (e.g. the dashboard's steps)."""
+        tab_switch_guard["programmatic"] = True
+        try:
+            state.active_project_tab = name
+            try:
+                project_tabs.set_value(name)
+            except Exception:
+                pass
+        finally:
+            tab_switch_guard["programmatic"] = False
+        if name == 'Style & Workflows':
+            from ui.pages.project.style_playground import sync_style_playground_state
+            sync_style_playground_state(project.name)
+
+        # Deferred: the caller is a button inside the panel being replaced, and
+        # rebuilding it synchronously deletes the handler's own slot.
+        def refresh_later() -> None:
+            try:
+                render_active_panel.refresh()
+            except Exception as ex:
+                state.add_console_log(f"[Tabs] Could not switch to {name}: {ex}")
+
+        try:
+            asyncio.get_running_loop().call_soon(refresh_later)
+        except RuntimeError:
+            refresh_later()
+
+    state.select_project_tab_cb = open_project_tab
 
     with ui.tabs(on_change=handle_tab_change).classes('w-full border-b') as project_tabs:
         tab_dash = ui.tab('Dashboard', icon='dashboard')

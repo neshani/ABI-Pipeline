@@ -66,28 +66,6 @@ _WHO_PROMPT = (
     'Reply with JSON only, no prose: {"0": "Name", "1": "NONE", ...}'
 )
 
-_DIRECT_PROMPT = (
-    "You are reading passages from a novel to describe ONE character's physical "
-    "appearance for an illustration pipeline.\n"
-    "Character: {name}\n"
-    "Also called: {aliases}\n"
-    "Rules:\n"
-    "- Report only what these passages state about {name}. A passage may describe "
-    "someone else - another character in the same scene - and those details are not "
-    "theirs. Ignore them.\n"
-    "- A description can be phrased without any obvious appearance word (\"wide as a "
-    "door\", \"the colour of wet slate\"). Size, shape, colour and texture all count.\n"
-    "- Never guess and never add what is typical for the setting.\n"
-    "- Null for every field the passages do not state.\n"
-    'Reply with JSON only, no prose and no code fence.\n'
-    'Schema: {{"sex","species","age","height","build","hair_color","hair_style",'
-    '"eye_color"}} - null for anything not stated.\n'
-    "Shapes: sex = male|female. species = lowercase noun, null for an ordinary "
-    "human. age = child|teen|young|adult|middle-aged|old. height = as the text says "
-    "it, including comparisons. build = adjectives only. hair_color/eye_color = "
-    "colour words. hair_style = a short phrase."
-)
-
 _EXTRACT_PROMPT = (
     "Extract only what this text states about physical appearance. Never guess and "
     "never add what is typical.\n"
@@ -352,6 +330,7 @@ async def lookup(
     attribute: bool = True,
     gate: bool = True,
     other_names: Sequence[str] = (),
+    known: Optional[Dict[str, str]] = None,
     should_cancel: Optional[Callable[[], bool]] = None,
     log: Optional[Callable[[str], None]] = None,
 ) -> Dict:
@@ -495,8 +474,27 @@ async def lookup(
         else:
             used = list(candidates)
         body = "\n\n".join(c["text"] for c in used)
-        prompt = (_DIRECT_PROMPT.format(name=name, aliases=", ".join(aliases))
-                  + f"\n\nPassages:\n{body}")
+        from services.character_manager import (format_character_prompt,
+                                                load_prompt_template_from_file)
+        known_map = {key: str(value).strip() for key, value in (known or {}).items()
+                     if str(value or "").strip()}
+        known_text = "\n".join(
+            f"- {key}: {value}" for key, value in known_map.items()
+            if key in EXTRACT_FIELDS or key == "notes") or "None"
+        unknown_text = "\n".join(
+            f"- {field}" for field in EXTRACT_FIELDS
+            if not known_map.get(field)) or "None"
+        system_prompt = format_character_prompt(
+            load_prompt_template_from_file("factual"),
+            character_name=name, aliases=", ".join(aliases),
+            known_traits=known_text, unknown_traits=unknown_text)
+        prompt = (
+            system_prompt
+            + f"\n\n### PASSAGES ###\n{body}\n\n"
+            + f"Task: Extract the physical traits stated for {name}. Reply with a "
+              "single JSON object using these keys: "
+            + ", ".join(EXTRACT_FIELDS) + " (null where not stated)."
+        )
     try:
         raw = await get_llm_response(
             prompt, llm_url, model, temperature=0.0, timeout=180,

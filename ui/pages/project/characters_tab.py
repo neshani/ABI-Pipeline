@@ -17,7 +17,6 @@ from ui.components.description_lookup_modal import (
 from ui.components.trait_grid import render_trait_grid, render_legacy_fields
 from services.character_manager import (
     save_project_characters_to_json,
-    run_stateful_character_profiling,
     get_character_book_mentions,
     save_setting,
     compile_character_visual_prompt,
@@ -60,8 +59,6 @@ from services import compat
 # Active state trackers
 selected_book_id: Optional[int] = None
 active_view_mode: str = "merge"  # "merge" or "profiles"
-is_profiling_all: bool = False
-cancel_profiling_all: bool = False
 
 # Fields the old profiler wrote. Kept visible under "legacy fields" so a project
 # profiled by an older build can still be edited, but they are not the model.
@@ -93,9 +90,6 @@ def event_trait_target(event) -> int:
             _trait_text(getattr(event, key, None)) for key in RENDERED_TRAIT_FIELDS):
         return len(RENDERED_TRAIT_FIELDS)
     return len(LEGACY_TRAIT_FIELDS)
-currently_profiling_char_id: Optional[int] = None
-profiling_progress: str = ""
-profiler_scan_depth: int = 5
 workspace_was_empty: bool = True
 
 # Filter & Selection states
@@ -339,348 +333,6 @@ def open_add_event_dialog(project_id: int, character_id: int, books: List[Book],
         with ui.row().classes('w-full justify-end gap-2 border-t pt-3 mt-2'):
             ui.button('Cancel', on_click=dialog.close).props('flat')
             ui.button('Create Event', on_click=save_new_event).classes('bg-blue-600 text-white font-bold text-xs px-3 py-1.5 rounded-lg')
-
-    dialog.open()
-
-
-def open_batch_profiler_dialog(
-    project: Project, 
-    books: List[Book], 
-    refresh_ui_callback: Any, 
-    refresh_toolbar_callback: Any,
-    refresh_details_callback: Any
-):
-    """Opens options settings before launching character batch profiling runs."""
-    global is_profiling_all, currently_profiling_char_id, profiling_progress, cancel_profiling_all, profiler_scan_depth
-
-    async def safe_refresh(callback_fn):
-        try:
-            if asyncio.iscoroutinefunction(callback_fn):
-                await callback_fn()
-            else:
-                callback_fn()
-        except RuntimeError as e:
-            if "The parent element this slot belongs to" in str(e):
-                pass
-            else:
-                raise
-
-    with ui.dialog() as dialog, ui.card().classes('w-[520px] max-w-[95vw] p-6 rounded-xl flex flex-col gap-4 overflow-hidden'):
-        
-        with ui.row().classes('w-full justify-between items-center border-b pb-3 shrink-0'):
-            with ui.column().classes('gap-0.5'):
-                ui.label('Batch Profiler Options').classes('text-base font-bold text-slate-800')
-                ui.label('Configure rules for the automated batch sequence.').classes('text-xs text-slate-500')
-            ui.button(icon='close', on_click=dialog.close).props('flat dense').classes('text-slate-400')
-
-        with ui.row().classes('w-full items-center justify-between gap-3 bg-slate-50 p-3 rounded-lg border shrink-0'):
-            with ui.column().classes('gap-0.5'):
-                ui.label('Minimum Mentions Limit').classes('text-xs font-semibold text-slate-700')
-                ui.label('Skips low-frequency background characters.').classes('text-[10px] text-slate-400')
-            min_mentions_input = ui.number(value=1, min=1, step=1).classes('w-16 bg-white').props('outlined dense')
-
-        with ui.tabs().classes('w-full border-b shrink-0') as tabs:
-            factual_tab = ui.tab('Factual').classes('text-xs font-bold')
-            creative_tab = ui.tab('Creative').classes('text-xs font-bold')
-
-        async def run_configured_batch(start_mode: str):
-            global is_profiling_all, currently_profiling_char_id, profiling_progress, cancel_profiling_all, profiler_scan_depth
-            
-            clear_existing = clear_existing_cb.value
-            min_mentions = int(min_mentions_input.value or 1)
-            run_creative_after = run_creative_after_cb.value if start_mode == "factual" else False
-            creative_target = speculate_criteria.value
-
-            stopping_traits = []
-            if stop_sex.value: stopping_traits.append("sex")
-            if stop_species.value: stopping_traits.append("species")
-            if stop_age.value: stopping_traits.append("age")
-            if stop_hair_color.value: stopping_traits.append("hair_color")
-            if stop_hair_style.value: stopping_traits.append("hair_style")
-            if stop_eye_color.value: stopping_traits.append("eye_color")
-            if stop_build.value: stopping_traits.append("build")
-            if stop_marks.value: stopping_traits.append("distinguishing_marks")
-
-            dialog.close()
-
-            is_profiling_all = True
-            cancel_profiling_all = False
-            await safe_refresh(refresh_toolbar_callback)
-
-            client = ui.context.client
-
-            def get_base_queue():
-                frequencies = get_character_frequency_map(project.name, books)
-                with Session(engine) as session:
-                    query = select(Character).where(Character.project_id == project.id).where(Character.locked == False)
-                    if selected_book_id:
-                        query = query.join(CharacterBookLink).where(CharacterBookLink.book_id == selected_book_id)
-                    unlocked_chars = session.exec(query).all()
-                    
-                    char_aliases = {}
-                    for char in unlocked_chars:
-                        aliases = session.exec(
-                            select(CharacterAlias).where(CharacterAlias.character_id == char.id)
-                        ).all()
-                        char_aliases[char.id] = aliases
-
-                def get_char_mentions(char_obj, aliases_list):
-                    total = sum(frequencies.get(clean_character_key(a.alias), 0) for a in aliases_list)
-                    if not aliases_list:
-                        total = frequencies.get(clean_character_key(char_obj.name), 0)
-                    return total
-
-                queue = []
-                for char in unlocked_chars:
-                    aliases_list = char_aliases.get(char.id, [])
-                    mentions = get_char_mentions(char, aliases_list)
-                    if mentions >= min_mentions:
-                        queue.append(char)
-                return queue
-
-            # Phase 1: Factual Extraction Pass
-            if start_mode == "factual":
-                factual_queue = get_base_queue()
-                with client:
-                    ui.notify(f"Starting factual batch for {len(factual_queue)} characters...", type="info")
-
-                for idx, char in enumerate(factual_queue):
-                    if cancel_profiling_all:
-                        break
-
-                    currently_profiling_char_id = char.id
-                    profiling_progress = f"[Factual] Profiling {char.name} ({idx + 1}/{len(factual_queue)})..."
-                    await safe_refresh(refresh_toolbar_callback)
-                    
-                    if char.id == selected_character_id:
-                        await safe_refresh(refresh_details_callback)
-
-                    def make_progress_callback(char_obj=char, char_idx=idx, total_chars=len(factual_queue)):
-                        def progress_callback(c_id, scanned, total, state_checklist):
-                            global profiling_progress
-                            found_traits = [v for k, v in state_checklist.items() if v]
-                            traits_str = ", ".join(found_traits)[:40]
-                            
-                            if traits_str:
-                                profiling_progress = f"[Factual] {char_obj.name} ({char_idx + 1}/{total_chars}) [{scanned}/{total}] - {traits_str}..."
-                            else:
-                                profiling_progress = f"[Factual] {char_obj.name} ({char_idx + 1}/{total_chars}) [{scanned}/{total}]..."
-                            
-                            asyncio.run_coroutine_threadsafe(safe_refresh(refresh_toolbar_callback), asyncio.get_event_loop())
-                            if char_obj.id == selected_character_id:
-                                asyncio.run_coroutine_threadsafe(safe_refresh(refresh_details_callback), asyncio.get_event_loop())
-                        return progress_callback
-                    
-                    try:
-                        await run_stateful_character_profiling(
-                            project_id=project.id, 
-                            character_id=char.id, 
-                            book_id=selected_book_id, 
-                            max_chunks_to_scan=profiler_scan_depth,
-                            clear_existing=clear_existing,
-                            early_stopping_traits=stopping_traits if stopping_traits else None,
-                            is_cancelled_fn=lambda: cancel_profiling_all,
-                            progress_callback=make_progress_callback(char, idx, len(factual_queue)),
-                            speculate=False
-                        )
-                    except Exception as ex:
-                        print(f"[Profiler] Error scanning {char.name}: {str(ex)}")
-
-            # Phase 2: Creative / Speculation Pass
-            if (start_mode == "creative" or (start_mode == "factual" and run_creative_after)) and not cancel_profiling_all:
-                base_queue = get_base_queue()
-                
-                def get_trait_count(ev_obj) -> int:
-                    return event_trait_count(ev_obj)
-
-                creative_queue = []
-                for char in base_queue:
-                    with Session(engine) as session:
-                        db_char = session.get(Character, char.id)
-                        if not db_char or db_char.locked:
-                            continue
-                        base_ev = session.exec(
-                            select(CharacterTimelineEvent)
-                            .where(CharacterTimelineEvent.character_id == char.id)
-                            .where(CharacterTimelineEvent.book_id == None)
-                        ).first()
-                        traits_count = get_trait_count(base_ev) if base_ev else 0
-                    
-                    if creative_target == "0" and traits_count == 0:
-                        creative_queue.append(char)
-                    elif creative_target == "1" and traits_count <= 1:
-                        creative_queue.append(char)
-                    elif creative_target == "all":
-                        creative_queue.append(char)
-
-                if creative_queue:
-                    with client:
-                        ui.notify(f"Starting creative speculation batch for {len(creative_queue)} characters...", type="info")
-
-                    for idx, char in enumerate(creative_queue):
-                        if cancel_profiling_all:
-                            break
-
-                        currently_profiling_char_id = char.id
-                        profiling_progress = f"[Creative] Casting {char.name} ({idx + 1}/{len(creative_queue)})..."
-                        await safe_refresh(refresh_toolbar_callback)
-                        
-                        if char.id == selected_character_id:
-                            await safe_refresh(refresh_details_callback)
-
-                        def make_progress_callback(char_obj=char, char_idx=idx, total_chars=len(creative_queue)):
-                            def progress_callback(c_id, scanned, total, state_checklist):
-                                global profiling_progress
-                                found_traits = [v for k, v in state_checklist.items() if v]
-                                traits_str = ", ".join(found_traits)[:40]
-                                
-                                if traits_str:
-                                    profiling_progress = f"[Creative] {char_obj.name} ({char_idx + 1}/{total_chars}) [{scanned}/{total}] - {traits_str}..."
-                                else:
-                                    profiling_progress = f"[Creative] {char_obj.name} ({char_idx + 1}/{total_chars}) [{scanned}/{total}]..."
-                                
-                                asyncio.run_coroutine_threadsafe(safe_refresh(refresh_toolbar_callback), asyncio.get_event_loop())
-                                if char_obj.id == selected_character_id:
-                                    asyncio.run_coroutine_threadsafe(safe_refresh(refresh_details_callback), asyncio.get_event_loop())
-                            return progress_callback
-
-                        try:
-                            await run_stateful_character_profiling(
-                                project_id=project.id, 
-                                character_id=char.id, 
-                                book_id=selected_book_id, 
-                                max_chunks_to_scan=profiler_scan_depth,
-                                clear_existing=False,
-                                early_stopping_traits=None,
-                                is_cancelled_fn=lambda: cancel_profiling_all,
-                                progress_callback=make_progress_callback(char, idx, len(creative_queue)),
-                                speculate=True
-                            )
-                        except Exception as ex:
-                            print(f"[Profiler] Error speculating {char.name}: {str(ex)}")
-
-            is_profiling_all = False
-            currently_profiling_char_id = None
-            profiling_progress = ""
-            cancel_profiling_all = False
-            
-            with client:
-                ui.notify("Batch profiling sequence completed.", type="info")
-            
-            await safe_refresh(refresh_toolbar_callback)
-            await safe_refresh(refresh_ui_callback)
-
-        with ui.tab_panels(tabs, value=factual_tab).classes('w-full flex-1 min-h-0 bg-transparent'):
-            with ui.tab_panel(factual_tab).classes('p-0 flex flex-col gap-4 h-full justify-between'):
-                with ui.column().classes('w-full gap-4'):
-                    clear_existing_cb = ui.checkbox(
-                        'Wipe existing profile traits before profiling', 
-                        value=False
-                    ).tooltip("If checked, completely clears active event traits before researching.")
-
-                    with ui.column().classes('w-full gap-1.5 bg-slate-50 p-3 rounded-lg border'):
-                        ui.label('Early Stopping Criteria').classes('text-xs font-semibold text-slate-700')
-                        ui.label('Stop scanning a character as soon as selected traits are found:').classes('text-[10px] text-slate-400 mb-1')
-                        
-                        with ui.grid().classes('grid-cols-2 gap-2 w-full'):
-                            stop_sex = ui.checkbox('Sex', value=True)
-                            stop_species = ui.checkbox('Species', value=False)
-                            stop_age = ui.checkbox('Age', value=True)
-                            stop_hair_color = ui.checkbox('Hair Colour', value=False)
-                            stop_hair_style = ui.checkbox('Hair Style', value=False)
-                            stop_eye_color = ui.checkbox('Eye Colour', value=False)
-                            stop_build = ui.checkbox('Build', value=True)
-                            stop_marks = ui.checkbox('Distinguishing Marks', value=False)
-
-                    run_creative_after_cb = ui.checkbox(
-                        'Run Creative Casting after Factual pass?', 
-                        value=False
-                    ).tooltip("If checked, characters will undergo speculation following factual passes.")
-
-                with ui.row().classes('w-full justify-end gap-2 border-t pt-3 shrink-0 mt-auto'):
-                    ui.button('Cancel', on_click=dialog.close).props('flat').classes('text-xs text-slate-500 font-semibold')
-                    ui.button(
-                        'Run Factual', 
-                        icon='science', 
-                        on_click=lambda: run_configured_batch('factual')
-                    ).classes('bg-blue-600 text-white font-bold text-xs px-4 py-2 rounded-lg shadow-sm')
-
-            with ui.tab_panel(creative_tab).classes('p-0 flex flex-col gap-4 h-full justify-between'):
-                with ui.column().classes('w-full gap-4'):
-                    ui.markdown(
-                        "Creative Casting uses local LLM **speculation** to fill in sparse descriptions."
-                    ).classes('text-xs text-slate-500 leading-relaxed bg-slate-50 p-3 rounded-lg border w-full')
-
-                    speculate_criteria = ui.select(
-                        options={
-                            "0": f"Empty profiles only (0/{len(RENDERED_TRAIT_FIELDS)} traits)",
-                            "1": f"Sparse profiles only (0 or 1/{len(RENDERED_TRAIT_FIELDS)} traits)",
-                            "all": "All unlocked characters"
-                        },
-                        value="0",
-                        label="Generate speculative details for characters with:"
-                    ).classes('w-full bg-white').props('outlined dense')
-
-                with ui.row().classes('w-full justify-end gap-2 border-t pt-3 shrink-0 mt-auto'):
-                    ui.button('Cancel', on_click=dialog.close).props('flat').classes('text-xs text-slate-500 font-semibold')
-                    ui.button(
-                        'Run Creative', 
-                        icon='theater_comedy', 
-                        on_click=lambda: run_configured_batch('creative')
-                    ).classes('bg-indigo-600 text-white font-bold text-xs px-4 py-2 rounded-lg shadow-sm')
-
-    dialog.open()
-
-
-def open_prompt_editor_dialog(mode: str = "factual"):
-    """Renders a modal to customize the LLM profiler template instructions."""
-    from services.character_manager import load_prompt_template_from_file, save_prompt_template_to_file
-    
-    title = "Factual Profiler Prompt" if mode == "factual" else "Speculative Profiler Prompt"
-    sub_title = (
-        "Configure system instructions sent to the local LLM for factual extraction." 
-        if mode == "factual" else 
-        "Configure system instructions used when speculating character descriptions."
-    )
-    
-    current_template = load_prompt_template_from_file(mode)
-
-    with ui.dialog() as dialog, ui.card().classes('w-[750px] max-w-[95vw] h-[650px] max-h-[90vh] p-6 rounded-xl flex flex-col overflow-hidden'):
-        
-        def reset():
-            if mode == "factual":
-                from services.character_manager import get_default_character_template
-                editor.value = get_default_character_template()
-            else:
-                from services.character_manager import get_speculative_character_template
-                editor.value = get_speculative_character_template()
-            ui.notify("Template reset to default.", type="info")
-
-        def save():
-            save_prompt_template_to_file(mode, editor.value)
-            ui.notify(f"{title} template saved to disk!", type="positive")
-            dialog.close()
-
-        with ui.row().classes('w-full justify-between items-center border-b pb-3 mb-3 shrink-0'):
-            with ui.column().classes('gap-0.5'):
-                ui.label(f'Customize {title}').classes('text-base font-bold text-slate-800')
-                ui.label(sub_title).classes('text-xs text-slate-500')
-            
-            with ui.row().classes('gap-2 items-center'):
-                ui.button('Reset', on_click=reset, color='amber').props('flat').classes('text-xs font-semibold')
-                ui.button('Cancel', on_click=dialog.close, color='slate').props('flat').classes('text-xs font-semibold')
-                ui.button('Save Template', on_click=save).classes('bg-blue-600 text-white font-bold text-xs px-3 py-1.5 rounded-lg shadow-sm')
-
-        with ui.column().classes('w-full flex-1 overflow-y-auto overflow-x-hidden gap-4 pr-1 min-w-0'):
-            ui.markdown(
-                "Configure the instructions sent to the LLM during character research. Placeholders:\n"
-                "- `{character_name}`, `{aliases}`, `{known_traits}`, `{unknown_traits}`"
-            ).classes('text-xs text-slate-500 leading-relaxed bg-slate-50 p-3 rounded-lg border w-full')
-
-            editor = ui.textarea(
-                label='System Instructions Template', 
-                value=current_template
-            ).classes('w-full font-mono text-xs').props('outlined autogrow')
 
     dialog.open()
 
@@ -1553,8 +1205,12 @@ def open_bulk_descriptions_dialog(project: Project, books: List[Book],
     for value in (1, 2, 3):
         threshold_labels[value] = f"{value} or fewer traits ({counts[value]})"
 
-    saved_steps = {str(step.get("id")): step
-                   for step in (getattr(state, "description_steps", None) or [])}
+    saved_raw = getattr(state, "description_steps", None) or []
+    if description_runner.is_legacy_default_steps(saved_raw):
+        # Early builds saved the old Reference/Wiki/MCP defaults; treat that exact
+        # shape as unset so those projects pick up the no-setup defaults.
+        saved_raw = []
+    saved_steps = {str(step.get("id")): step for step in saved_raw}
     steps_state = []
     for index, spec in enumerate(description_runner.STEPS):
         saved = saved_steps.get(spec["id"], {})
@@ -1664,6 +1320,50 @@ def open_bulk_descriptions_dialog(project: Project, books: List[Book],
             tab_wiki = ui.tab('Wiki', icon='travel_explore')
             tab_mcp = ui.tab('Web (MCP)', icon='cloud')
             tab_book = ui.tab('Book text', icon='auto_stories')
+            tab_guess = ui.tab('Best guess', icon='theater_comedy')
+
+        def render_prompt_editor(mode: str, title: str, blurb: str) -> None:
+            """Editable prompt template for a book-text source."""
+            from services.character_manager import (
+                get_default_character_template,
+                get_speculative_character_template,
+                load_prompt_template_from_file,
+                save_prompt_template_to_file,
+            )
+            with ui.column().classes('w-full gap-2 border rounded-lg p-3 '
+                                      'bg-slate-50'):
+                ui.label(title).classes('text-xs font-bold text-slate-700')
+                ui.label(blurb).classes('text-[10px] text-slate-500 leading-tight '
+                                        'whitespace-normal')
+                editor = ui.textarea(
+                    label='Prompt template',
+                    value=load_prompt_template_from_file(mode),
+                ).classes('w-full font-mono text-xs bg-white') \
+                    .props('outlined autogrow')
+                with ui.row().classes('w-full items-center justify-between gap-2 '
+                                      'flex-nowrap'):
+                    ui.label('Placeholders: {character_name}, {aliases}, '
+                             '{known_traits}, {unknown_traits}').classes(
+                        'text-[9px] text-slate-400 flex-1 min-w-0 leading-tight '
+                        'whitespace-normal')
+                    with ui.row().classes('gap-1 shrink-0'):
+                        def reset_prompt() -> None:
+                            editor.value = (get_default_character_template()
+                                            if mode == "factual"
+                                            else get_speculative_character_template())
+                            ui.notify('Reset to default - click Save prompt to keep it.',
+                                      type='info')
+
+                        def save_prompt() -> None:
+                            save_prompt_template_to_file(mode, (editor.value or '').strip())
+                            ui.notify(f'{title} saved. Applies to bulk runs and '
+                                      f'single-character lookups.', type='positive')
+
+                        ui.button('Reset', on_click=reset_prompt) \
+                            .props('flat dense').classes('text-xs text-slate-500')
+                        ui.button('Save prompt', on_click=save_prompt) \
+                            .classes('text-xs px-3 shrink-0') \
+                            .props('outline')
 
         # --- panels ----------------------------------------------------------
         # The panels flex and scroll; the run bar below them is fixed height. If
@@ -1705,7 +1405,7 @@ def open_bulk_descriptions_dialog(project: Project, books: List[Book],
                         return url.replace("https://", "") if url else "no site set"
                     if step_id == "mcp":
                         return mcp_url.replace("https://", "") if mcp_url else "no server"
-                    return "on demand"
+                    return "no setup needed"
 
                 step_notes = {}
                 for spec in description_runner.STEPS:
@@ -1878,24 +1578,52 @@ def open_bulk_descriptions_dialog(project: Project, books: List[Book],
                              'Character Lookup (MCP).').classes(
                         'text-[10px] text-amber-600 leading-tight')
 
-            with ui.tab_panel(tab_book).classes('p-0 gap-2'):
-                ui.label('Reads the book text itself: cue paragraphs that name the '
-                         'character, then the model decides which describe them. '
-                         'Slowest and least reliable - leave it off unless nothing '
-                         'else covers a character.').classes(
-                    'text-[10px] text-amber-700 leading-tight bg-amber-50 border '
-                    'border-amber-200 rounded-lg p-2')
-                ui.label('Ticking it here makes it part of the bulk run. For one '
-                         'character, use the icons on the detail page instead.').classes(
-                    'text-[10px] text-slate-500 leading-tight')
+            with ui.tab_panel(tab_book).classes('p-0 gap-3'):
+                ui.label('Reads the book text itself: paragraphs that name the '
+                         'character are checked for relevance, then the model '
+                         'extracts only what they state. Needs no setup, and the '
+                         'same prompt is used by the single-character Book text '
+                         'lookup.').classes(
+                    'text-[10px] text-slate-600 leading-tight bg-slate-50 border '
+                    'border-slate-200 rounded-lg p-2')
+                ui.label('Running Book text before Best guess keeps factual finds '
+                         'separate and skips characters it already described past '
+                         'the target threshold. If only Best guess is enabled, it '
+                         'does this factual pass itself before guessing.').classes(
+                    'text-[10px] text-slate-500 leading-tight whitespace-normal')
+                render_prompt_editor(
+                    'factual', 'Book text prompt',
+                    'Instructions for the factual extraction pass. The passages '
+                    'are supplied automatically with each request.')
+
+            with ui.tab_panel(tab_guess).classes('p-0 gap-3'):
+                ui.label('First tries to find factual info using the same methods '
+                         'as Book text, then guesses missing traits using role cues '
+                         'and the rest of the cast so the look stays consistent. '
+                         'Fills empty traits only, never overwrites, and every '
+                         'guessed field is recorded in Notes (never rendered).').classes(
+                    'text-[10px] text-indigo-700 leading-tight bg-indigo-50 border '
+                    'border-indigo-200 rounded-lg p-2')
+                ui.label('Book text is optional when Best guess is on: Best guess '
+                         'runs the factual pass for any character it processes. '
+                         'Keeping Book text first gives a separate factual pass and '
+                         'excludes characters it brought above the target threshold '
+                         'from guessing. The same prompt is used by the '
+                         'single-character Best guess lookup.').classes(
+                    'text-[10px] text-slate-500 leading-tight whitespace-normal')
+                render_prompt_editor(
+                    'speculative', 'Best guess prompt',
+                    'Instructions for the casting pass. Passages, already-cast '
+                    'looks and starting points are supplied automatically.')
 
         # --- run bar ---------------------------------------------------------
         with ui.column().classes('w-full gap-2 px-4 py-3 border-t bg-slate-50/60 '
                                  'shrink-0'):
             progress = ui.label('Ready.').classes('text-[11px] text-slate-600')
             results = ui.column().classes(
-                'w-full gap-0 h-36 overflow-y-auto border rounded-lg bg-white '
+                'w-full gap-0 max-h-40 overflow-y-auto border rounded-lg bg-white '
                 'px-2 py-1')
+            results.visible = False
 
             async def do_run(dry: bool = False):
                 if run_state["running"]:
@@ -1906,6 +1634,7 @@ def open_bulk_descriptions_dialog(project: Project, books: List[Book],
                 dry_button.disable()
                 stop_button.enable()
                 results.clear()
+                results.visible = False
                 state.description_steps = sorted(steps_state,
                                                  key=lambda s: s["order"])
                 save_project_settings_to_disk(project.id)
@@ -1924,11 +1653,16 @@ def open_bulk_descriptions_dialog(project: Project, books: List[Book],
                         else:
                             line += " — " + (", ".join(payload.get("filled") or [])
                                              or "no change")
+                            if (payload.get("step") == "best_guess"
+                                    and payload.get("guessed")):
+                                line += (" (best guess: "
+                                         + ", ".join(payload["guessed"]) + ")")
                             not_saved = payload.get("dropped") or []
                             if not_saved:
                                 fields_text = ", ".join(d["field"]
                                                         for d in not_saved)
                                 line += f" (not saved: {fields_text})"
+                        results.visible = True
                         with results:
                             ui.label(line).classes('text-[10px] text-slate-600 '
                                                    'leading-tight')
@@ -2017,6 +1751,7 @@ def open_bulk_descriptions_dialog(project: Project, books: List[Book],
                 if report.get("steps"):
                     if not dry:
                         run_state["needs_refresh"] = True
+                    results.visible = True
                     with results:
                         ui.separator()
                         if dry:
@@ -2032,6 +1767,8 @@ def open_bulk_descriptions_dialog(project: Project, books: List[Book],
                                     f"{step_title(item['id'])}: {item['filled']} of "
                                     f"{item['targets']} characters filled, "
                                     f"{item['fields']} fields"
+                                    + (f", {item['guessed']} guessed"
+                                       if item.get("guessed") else "")
                                     + (f", {item['conflicts']} conflicts"
                                        if item["conflicts"] else "")
                                     + (f", {item['dropped']} values not storable"
@@ -2220,85 +1957,71 @@ def render_characters_tab(project: Project, books: List[Book], refresh_parent: O
 
     @ui.refreshable
     def draw_header_toolbar():
-        global selected_book_id, active_view_mode, is_profiling_all, currently_profiling_char_id, profiling_progress, cancel_profiling_all
+        global selected_book_id, active_view_mode
         
         with ui.column().classes('w-full bg-slate-50 border p-3 rounded-xl mb-3 gap-2.5'):
-            # TOP ROW: Book Stepper, View Mode Toggle, Batch Profiler, and Overflow Menu
-            with ui.row().classes('w-full items-center justify-between flex-wrap gap-2'):
-                
-                # 1. Book Navigation Stepper
-                with ui.row().classes('items-center gap-1 bg-white border p-1 rounded-lg shadow-sm'):
-                    ui.label('List filter').classes('text-[9px] font-black text-slate-400 uppercase tracking-wider px-1')
-                    ui.button(icon='chevron_left', on_click=lambda: step_book(-1)).props('flat dense size=sm')\
-                        .classes('text-slate-600 hover:bg-slate-100 rounded').tooltip("Previous Book")
-                    
-                    book_options = {None: "All Books (Project Wide)"}
-                    for b in books:
-                        book_options[b.id] = b.name
+            # ROW 1: workflow mode stepper + contextual actions
+            with ui.row().classes('w-full items-center justify-between gap-3 flex-wrap'):
+                def set_mode(m: str):
+                    global active_view_mode
+                    active_view_mode = m
+                    draw_header_toolbar.refresh()
+                    draw_stats_bar.refresh()
+                    draw_character_list.refresh()
+                    draw_details_panel.refresh()
 
-                    def on_book_select(e):
-                        global selected_book_id, selected_character_id
-                        selected_book_id = e.value
-                        selected_character_id = None
-                        draw_header_toolbar.refresh()
-                        draw_stats_bar.refresh()
-                        draw_character_list.refresh()
-                        draw_details_panel.refresh()
+                is_merge = (active_view_mode == "merge")
 
-                    ui.select(
-                        options=book_options,
-                        value=selected_book_id,
-                        on_change=on_book_select
-                    ).classes('w-52 text-xs font-semibold').props('dense borderless')
+                def mode_tile(mode: str, step: str, title: str, icon: str,
+                              subtitle: str) -> None:
+                    active = (active_view_mode == mode)
+                    style = ('w-full min-w-0 flex-1 items-center gap-2.5 rounded-lg '
+                             'border px-3 py-2 cursor-pointer select-none transition-all ')
+                    if active:
+                        # Use the app's primary button colour (Quasar var) rather
+                        # than a Tailwind shade, so the active mode matches every
+                        # other primary button on the page.
+                        style += 'bg-primary text-white shadow-sm'
+                    else:
+                        style += ('bg-white border-slate-200 text-slate-600 '
+                                  'hover:border-blue-300 hover:bg-blue-50/40')
+                    tile = ui.row().classes(style).on('click', lambda: set_mode(mode))
+                    if active:
+                        tile.style('border-color: var(--q-primary)')
+                    with tile:
+                        badge_style = ('w-6 h-6 rounded-full text-[11px] font-black '
+                                       'flex items-center justify-center shrink-0 ')
+                        badge_style += ('bg-white/20 text-white' if active
+                                        else 'bg-slate-100 text-slate-500')
+                        ui.label(step).classes(badge_style)
+                        ui.icon(icon, size='sm').classes(
+                            'shrink-0 ' + ('text-white' if active else 'text-slate-500'))
+                        with ui.column().classes('gap-0 min-w-0'):
+                            ui.label(title).classes(
+                                'text-sm font-bold leading-tight '
+                                + ('text-white' if active else 'text-slate-700'))
+                            ui.label(subtitle).classes(
+                                'text-[10px] leading-tight whitespace-normal '
+                                + ('text-blue-100' if active else 'text-slate-400'))
 
-                    ui.button(icon='chevron_right', on_click=lambda: step_book(1)).props('flat dense size=sm')\
-                        .classes('text-slate-600 hover:bg-slate-100 rounded').tooltip("Next Book")
+                with ui.row().classes('items-stretch gap-2 flex-1 min-w-0 max-w-2xl'):
+                    mode_tile("merge", "1", "Clean & Merge", "groups",
+                              "Merge duplicates, fix spelling, attach aliases")
+                    mode_tile("profiles", "2", "Visual Profiles", "palette",
+                              "Fill descriptions, review traits & timeline")
 
-                # 2. View Mode Toggle (Segmented Buttons)
-                with ui.row().classes('items-center bg-slate-200/70 p-1 rounded-lg gap-1 border'):
-                    def set_mode(m: str):
-                        global active_view_mode
-                        active_view_mode = m
-                        draw_header_toolbar.refresh()
-                        draw_character_list.refresh()
-                        draw_details_panel.refresh()
-
-                    is_merge = (active_view_mode == "merge")
-                    merge_style = 'bg-white text-blue-700 shadow-sm font-bold' if is_merge else 'text-slate-600 font-semibold hover:text-slate-900'
-                    prof_style = 'bg-white text-blue-700 shadow-sm font-bold' if not is_merge else 'text-slate-600 font-semibold hover:text-slate-900'
-
-                    ui.button('👥 Clean & Merge', on_click=lambda: set_mode("merge")).props('flat dense')\
-                        .classes(f'text-xs px-3 py-1 rounded-md transition-all {merge_style}')\
-                        .tooltip("Deduplicate singletons, manage aliases, and resolve collisions")
-
-                    ui.button('🎨 Visual Profiles', on_click=lambda: set_mode("profiles")).props('flat dense')\
-                        .classes(f'text-xs px-3 py-1 rounded-md transition-all {prof_style}')\
-                        .tooltip("Edit physical traits, craft visual prompts, and manage timeline overrides")
-
-                # 4. Action Buttons & Overflow Menu
-                with ui.row().classes('items-center gap-2'):
-                    ui.button(
-                        'Fill Descriptions',
-                        icon='auto_fix_high',
-                        on_click=lambda: open_bulk_descriptions_dialog(
-                            project, books, refresh_workspace_with_scroll)
-                    ).classes('bg-blue-600 hover:bg-blue-700 text-white font-bold '
-                              'text-xs px-3 py-1.5 rounded-lg shadow-sm').tooltip(
-                        'Import descriptions from a reference file, a wiki, or the '
-                        'MCP server - in one run, ordered, without overwriting.')
-
-                    if not is_profiling_all:
+                with ui.row().classes('items-center gap-2 shrink-0'):
+                    if not is_merge:
                         ui.button(
-                            'Batch Profile', 
-                            icon='bolt', 
-                            on_click=lambda: open_batch_profiler_dialog(
-                                project, 
-                                books, 
-                                refresh_workspace_with_scroll, 
-                                draw_header_toolbar.refresh,
-                                draw_details_panel.refresh
-                            )
-                        ).classes('bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs px-3 py-1.5 rounded-lg shadow-sm')
+                            'Fill Descriptions',
+                            icon='auto_fix_high',
+                            on_click=lambda: open_bulk_descriptions_dialog(
+                                project, books, refresh_workspace_with_scroll)
+                        ).classes('bg-blue-600 hover:bg-blue-700 text-white font-bold '
+                                  'text-xs px-3 py-1.5 rounded-lg shadow-sm').tooltip(
+                            'Import descriptions from a reference file, a wiki, the MCP '
+                            'server, or the book text - and optionally fill remaining gaps '
+                            'with a best guess. One ordered run, without overwriting.')
 
                     # Consolidated "More Tools" Dropdown Menu
                     with ui.button(icon='more_vert').props('flat dense').classes('text-slate-600 hover:bg-slate-200 p-1.5 rounded-lg'):
@@ -2364,68 +2087,101 @@ def render_characters_tab(project: Project, books: List[Book], refresh_parent: O
                             ).props('flat dense align=left').classes('text-xs text-slate-700 w-full justify-start')
 
                             ui.separator().classes('my-1')
-                            ui.label('LLM Templates').classes('text-[10px] font-bold text-slate-400 uppercase tracking-wider px-2 py-1')
-
-                            ui.button(
-                                'Factual Profiler Template...',
-                                icon='science',
-                                on_click=lambda: open_prompt_editor_dialog("factual")
-                            ).props('flat dense align=left').classes('text-xs text-purple-700 w-full justify-start')
-
-                            ui.button(
-                                'Speculative Profiler Template...',
-                                icon='psychology',
-                                on_click=lambda: open_prompt_editor_dialog("speculative")
-                            ).props('flat dense align=left').classes('text-xs text-indigo-700 w-full justify-start')
-
-                            ui.separator().classes('my-1')
 
                             def confirm_reset():
-                                with ui.dialog() as dialog, ui.card().classes('w-[400px] p-6 rounded-xl flex flex-col gap-4'):
-                                    ui.label('Reset Character Database?').classes('text-base font-bold text-red-600')
+                                reset_help_texts = {
+                                    'traits': 'Keeps characters, aliases, book links and merge state; clears every '
+                                              'trait, description and book-specific change point.',
+                                    'traits_aliases': 'Also deletes all aliases, converting each distinct alias into '
+                                                      'its own character so you can re-merge the cast.',
+                                    'all': f'Deletes all characters, aliases, book links, timeline events and state '
+                                           f'modifiers for {project.name}.',
+                                }
+                                reset_done_labels = {
+                                    'traits': 'traits cleared',
+                                    'traits_aliases': 'traits cleared and aliases converted to characters',
+                                    'all': 'all character data deleted',
+                                }
+                                with ui.dialog() as dialog, ui.card().classes(
+                                        'w-[460px] max-w-[95vw] p-6 rounded-xl flex flex-col gap-3'):
+                                    ui.label('Reset Characters?').classes('text-base font-bold text-red-600')
                                     ui.markdown(
-                                        "This will **permanently delete** all characters, aliases, and descriptions "
-                                        f"for **{project.name}**."
+                                        f"Choose what to clear for **{project.name}**. This cannot be undone."
                                     ).classes('text-xs text-slate-600')
-                                    
+                                    reset_choice = ui.radio({
+                                        'traits': 'Delete all character traits',
+                                        'traits_aliases': 'Delete all character traits and aliases',
+                                        'all': f'Delete all character data for "{project.name}".',
+                                    }, value='traits').classes(
+                                        'text-xs w-full gap-2 p-2 border rounded bg-slate-50/50')
+                                    reset_help = ui.label(reset_help_texts['traits']).classes(
+                                        'text-[10px] text-slate-500 leading-normal whitespace-normal')
+                                    reset_choice.on_value_change(
+                                        lambda e: reset_help.set_text(
+                                            reset_help_texts.get(e.value, '')))
+
                                     with ui.row().classes('w-full justify-end gap-2'):
                                         ui.button('Cancel', on_click=dialog.close).props('flat')
+
                                         async def handle_reset():
                                             from services.character_manager import reset_project_characters
-                                            await asyncio.to_thread(reset_project_characters, project.id)
+                                            mode = reset_choice.value or 'traits'
+                                            await asyncio.to_thread(
+                                                reset_project_characters, project.id, mode)
                                             global selected_character_id
                                             selected_character_id = None
                                             dialog.close()
-                                            ui.notify("Character database reset successfully.", type="positive")
+                                            ui.notify(
+                                                "Characters reset: "
+                                                + reset_done_labels.get(mode, mode) + ".",
+                                                type="positive")
                                             await refresh_workspace_with_scroll()
-                                        
-                                        ui.button('Reset Everything', on_click=handle_reset).classes('bg-red-600 text-white font-bold text-xs px-3 py-1.5 rounded-lg')
+
+                                        ui.button('Confirm Reset', on_click=handle_reset).classes(
+                                            'bg-red-600 text-white font-bold text-xs px-3 py-1.5 rounded-lg')
                                 dialog.open()
 
                             ui.button(
-                                'Reset Character Database',
+                                'Reset Characters',
                                 icon='restart_alt',
                                 on_click=confirm_reset
                             ).props('flat dense align=left').classes('text-xs text-red-600 hover:bg-red-50 w-full justify-start font-semibold')
 
-            # Batch Progress Spinner (when running)
-            if is_profiling_all:
-                with ui.row().classes('w-full items-center gap-3 bg-purple-50/40 border border-purple-200 p-2 rounded-lg shrink-0 mt-1'):
-                    def stop_profiling():
-                        global cancel_profiling_all, profiling_progress
-                        cancel_profiling_all = True
-                        profiling_progress = "Stopping..."
+            # ROW 2: list scope filter
+            with ui.row().classes('w-full items-center gap-2 flex-wrap'):
+                with ui.row().classes('items-center gap-1 bg-white border p-1 rounded-lg shadow-sm'):
+                    ui.label('List filter').classes('text-[9px] font-black text-slate-400 uppercase tracking-wider px-1')
+                    ui.button(icon='chevron_left', on_click=lambda: step_book(-1)).props('flat dense size=sm')\
+                        .classes('text-slate-600 hover:bg-slate-100 rounded').tooltip("Previous Book")
+
+                    book_options = {None: "All Books (Project Wide)"}
+                    for b in books:
+                        book_options[b.id] = b.name
+
+                    def on_book_select(e):
+                        global selected_book_id, selected_character_id
+                        selected_book_id = e.value
+                        selected_character_id = None
                         draw_header_toolbar.refresh()
-                        ui.notify("Stop requested...", type="warning")
+                        draw_stats_bar.refresh()
+                        draw_character_list.refresh()
+                        draw_details_panel.refresh()
 
-                    ui.button(
-                        'Stop Batch', 
-                        icon='stop', 
-                        on_click=stop_profiling
-                    ).classes('bg-red-600 hover:bg-red-700 text-white font-bold text-xs px-2.5 py-1 rounded-lg shadow-sm shrink-0')
+                    ui.select(
+                        options=book_options,
+                        value=selected_book_id,
+                        on_change=on_book_select
+                    ).classes('w-64 text-xs font-semibold').props('dense borderless')
 
-                    ui.spinner(size='xs', color='purple').classes('shrink-0')
-                    ui.label(profiling_progress).classes('text-xs font-bold text-purple-700 animate-pulse truncate flex-1')
+                    ui.button(icon='chevron_right', on_click=lambda: step_book(1)).props('flat dense size=sm')\
+                        .classes('text-slate-600 hover:bg-slate-100 rounded').tooltip("Next Book")
+
+                if is_merge:
+                    ui.label('Step 1: tidy the cast, then switch to Visual Profiles to fill descriptions.').classes(
+                        'text-[10px] text-slate-500 leading-tight')
+                else:
+                    ui.label('Step 2: fill descriptions and review traits on the timeline.').classes(
+                        'text-[10px] text-slate-500 leading-tight')
 
     @ui.refreshable
     def draw_stats_bar():
@@ -2452,8 +2208,14 @@ def render_characters_tab(project: Project, books: List[Book], refresh_parent: O
             1 for char in chars
             if known_counts.get(char.id, 0) >= len(RENDERED_TRAIT_FIELDS))
 
-        with ui.row().classes('w-full items-center gap-4 bg-blue-50/50 border border-blue-100 p-2.5 rounded-xl mb-3 text-xs font-semibold text-blue-700'):
-            ui.icon('info', size='xs')
+        is_merge = (active_view_mode == "merge")
+        mode_name = "Clean & Merge" if is_merge else "Visual Profiles"
+        mode_note = ("aliases & duplicates" if is_merge
+                     else "descriptions & timeline")
+        with ui.row().classes('w-full items-center gap-3 bg-blue-50/50 border border-blue-100 p-2.5 rounded-xl mb-3 text-xs font-semibold text-blue-700 flex-wrap'):
+            ui.icon('groups' if is_merge else 'palette', size='xs')
+            ui.label(f"{mode_name} — {mode_note}").classes('font-black')
+            ui.label('|')
             ui.label(f"Scope: {scope_name} ({total_chars} active)")
             ui.label(f"|  {fully_profiled} fully known")
             ui.label(f"|  {locked_count} locked")
@@ -2687,7 +2449,7 @@ def render_characters_tab(project: Project, books: List[Book], refresh_parent: O
 
     @ui.refreshable
     def draw_details_panel():
-        global selected_character_id, selected_event_id, selected_book_id, profiler_scan_depth, currently_profiling_char_id, active_view_mode, time_scope_project, timeline_book_id
+        global selected_character_id, selected_event_id, selected_book_id, active_view_mode, time_scope_project, timeline_book_id
         
         if selected_character_id is None:
             with ui.column().classes('w-full h-full items-center justify-center text-slate-400 gap-4'):

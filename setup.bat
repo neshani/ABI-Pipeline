@@ -14,6 +14,18 @@ if %errorlevel% neq 0 (
     goto :error
 )
 
+for %%I in ("%~dp0.venv") do set "VENV_DIR=%%~fI"
+
+echo.
+echo This will install the dependencies needed for ABI-Pipeline in:
+echo   %VENV_DIR%
+echo Estimated download/disk size is under 400 MB.
+set "PROCEED="
+set /p "PROCEED=Proceed? [Y/n]: "
+if /i "%PROCEED%"=="n" goto :cancelled
+if /i "%PROCEED%"=="no" goto :cancelled
+echo.
+
 :: Check if .venv already exists
 if exist .venv (
     echo [INFO] Found an existing .venv folder.
@@ -46,6 +58,22 @@ echo  Setup Completed Successfully!
 echo  You can now start the application using start.bat
 echo ===================================================
 echo.
+set "LAUNCH="
+set /p "LAUNCH=Launch ABI-Pipeline now? [Y/n]: "
+if /i "%LAUNCH%"=="n" goto :done
+if /i "%LAUNCH%"=="no" goto :done
+if exist "%~dp0start.bat" (
+    call "%~dp0start.bat"
+) else (
+    echo [WARNING] start.bat not found next to setup.bat.
+)
+:done
+pause
+exit /b 0
+
+:cancelled
+echo.
+echo Setup cancelled. Nothing was installed.
 pause
 exit /b 0
 

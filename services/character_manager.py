@@ -599,75 +599,111 @@ BATCH_CORE_FIELDS = ("sex", "age", "hair_color", "hair_style", "eye_color",
 _LEGACY_BATCH_FIELDS = ("demographics", "physical_build", "hair_and_face")
 
 
+def format_character_prompt(template: str, **values: Any) -> str:
+    """Fill a character prompt template's placeholders without raising.
+
+    Templates are user-editable, so a stray brace must not break a run; a
+    template that cannot be ``format()``-ed falls back to literal replacement.
+    """
+    try:
+        return template.format(**values)
+    except Exception:
+        rendered = template or ""
+        for key, value in values.items():
+            rendered = rendered.replace("{" + key + "}", str(value))
+        return rendered
+
+
 def get_speculative_character_template() -> str:
-    """Returns a creative system prompt instructing the LLM to act as a casting director when physical details are missing."""
+    """Default casting prompt for the merged Best guess step (editable on disk)."""
     return (
-        "You are an expert creative casting director and character concept designer. The target character, "
-        "{character_name} (aka: {aliases}), lacks complete physical descriptions in the text.\n\n"
+        "You are the casting director for a consistent illustrated adaptation of a book. "
+        "One character is in front of you and needs a definite, repeatable look.\n"
+        "Character: {character_name}\n"
+        "Also called: {aliases}\n\n"
         "### YOUR TASK ###\n"
-        "Analyze the provided passage's context - their name, honorifics (Mr., Mrs., Miss, Dr., Sir), dialog tone, "
-        "age cues, and social role - to deduce their gender, approximate age, and stylistic vibe. Then cast them "
-        "with a highly cohesive, fitting, and visually distinct physical appearance appropriate for their character role.\n\n"
-        "Every character in this series must look highly distinct from one another. Do NOT use lazy filler clichés.\n\n"
-        "Fill only the traits listed as unknown; keep everything already recorded.\n\n"
-        "### OUTPUT FIELDS ###\n"
-        "Return a single JSON object. Use short, lowercase phrases with no articles and no final punctuation:\n"
-        "- 'sex': \"male\" or \"female\"\n"
-        "- 'species': lowercase noun (e.g. \"human\", \"dwarf\"); null for an ordinary human\n"
-        "- 'age': one of \"child\", \"teen\", \"young\", \"adult\", \"middle-aged\", \"old\"\n"
-        "- 'hair_color': a colour word\n"
-        "- 'hair_style': how the hair is cut or worn\n"
-        "- 'eye_color': a colour word\n"
-        "- 'build': height and frame in a short phrase (e.g. \"tall and lean\", \"short and stocky\")\n"
-        "- 'distinguishing_marks': permanent visible detail only (scar, tattoo, eyepatch, glasses); otherwise null\n\n"
-        "### CRITICAL RESTRICTIONS ###\n"
-        "1. NO CLOTHING: Do not specify suits, jackets, raincoats, uniform details, or hats. Focus strictly on their body, face, and permanent physical features.\n"
-        "2. NO GAZE/LOOK/EXPRESSION: Focus on concrete, paintable physical features only.\n"
-        "3. NO INVENTED ACCESSORIES OR JEWELRY.\n"
-        "4. Output MUST be a single, valid JSON object. No commentary.\n\n"
+        "Decide every physical trait the book leaves open. This is a casting decision, "
+        "not an extraction: a walk-on with two lines still needs one face, one head of "
+        "hair and one build, because many illustrations have to agree with each other.\n"
+        "Use the casting context and passages supplied with this request: the words used "
+        "for them (a title, a rank, a job), how others treat them, what they do, their age "
+        "cues, and the world the passages imply. Where a passage states one of these "
+        "traits, use its wording.\n\n"
+        "### RULES ###\n"
+        "- A trait already recorded is context, not a binding answer. Keep it unless the "
+        "evidence clearly supports a different value, and then state the different value.\n"
+        "- A starting point is where the look begins, not the answer. Keep the shape it "
+        "describes and bring it into line with this character. Where a passage states the "
+        "trait itself, the passage's wording wins over the starting point.\n"
+        "- A look already cast belongs to somebody else and is not available: two people "
+        "in one drawing have to be tellable apart. This holds even where the text says "
+        "nothing about this character.\n"
+        "- Choose every value for this character, not for people in general. Avoid "
+        "placeholder details; be concrete so a painter can draw it. A judgement such as "
+        "\"handsome\" cannot be drawn.\n"
+        "- face is ONE feature of the head - a shape, a feature, a complexion or a mark. "
+        "One, not a pair, and not a mood or an expression.\n"
+        "- hair_color and eye_color are colour words. hair_style says how the hair is worn "
+        "or cut, and what holds it there.\n"
+        "- build is a frame and a height word: lean, stocky, broad-shouldered, tall, short.\n"
+        "- Stay with an ordinary human unless a passage says otherwise: never invent a "
+        "species, a power, or an accessory. \"species\" is the only field that may be null.\n"
+        "- Permanent, paintable features only: no clothing, no props, no expression, no "
+        "mood, nothing true only of this scene.\n"
+        "- Short lowercase clauses, no name, no \"who is\", no final punctuation.\n"
+        "- Answer every field. A blank or \"not specified\" is a failure.\n"
+        "- Reply with JSON only, no prose and no code fence.\n\n"
         "### CURRENT PROFILE STATE ###\n"
         "Currently recorded:\n"
         "{known_traits}\n"
-        "Unknown (needs data):\n"
+        "Unknown (to cast):\n"
         "{unknown_traits}\n\n"
         "### JSON TARGET SCHEMA ###\n"
         "{{\n"
-        "  \"sex\": \"male\" | \"female\" | null,\n"
-        "  \"species\": \"string\" | null,\n"
-        "  \"age\": \"child\" | \"teen\" | \"young\" | \"adult\" | \"middle-aged\" | \"old\" | null,\n"
-        "  \"hair_color\": \"string\" | null,\n"
-        "  \"hair_style\": \"string\" | null,\n"
-        "  \"eye_color\": \"string\" | null,\n"
-        "  \"build\": \"string\" | null,\n"
-        "  \"distinguishing_marks\": \"string\" | null\n"
+        "  \"sex\": \"male|female\",\n"
+        "  \"species\": \"noun or null\",\n"
+        "  \"age\": \"child|teen|young|adult|middle-aged|old\",\n"
+        "  \"build\": \"frame and height\",\n"
+        "  \"hair_color\": \"colour\",\n"
+        "  \"hair_style\": \"how it is worn or cut\",\n"
+        "  \"eye_color\": \"colour\",\n"
+        "  \"face\": \"one feature of the head\"\n"
         "}}\n"
     )
 
 
 def get_default_character_template() -> str:
-    """Returns a strict, objective prompt for extracting written physical details from text."""
+    """Default factual prompt for the merged Book text step (editable on disk)."""
     return (
-        "You are a strict, objective AI character profiler. Extract physical features for {character_name} "
-        "(aka: {aliases}) from the provided book passage.\n\n"
+        "You are a strict, objective extractor of physical appearance for an illustrated "
+        "edition. The target character is {character_name} (also called: {aliases}).\n\n"
+        "### YOUR TASK ###\n"
+        "Read the passages supplied with this request and extract only what they state "
+        "about the physical appearance of {character_name}. A passage may describe "
+        "someone else in the same scene - those details are not theirs. Ignore them.\n\n"
+        "### RULES (STRICTLY ENFORCED) ###\n"
+        "1. Report only what the passages state. Never guess and never add what is "
+        "typical for the setting.\n"
+        "2. A description can be phrased without any obvious appearance word (\"wide as "
+        "a door\", \"the colour of wet slate\"). Size, shape, colour and texture all count.\n"
+        "3. Permanent, paintable features only: no clothing, props, expressions or moods.\n"
+        "4. Null for every field the passages do not state.\n"
+        "5. If a passage names someone else or describes a transient action, it is not "
+        "about {character_name}.\n"
+        "6. Output MUST be a single, valid JSON object. No commentary and no code fence.\n\n"
         "### OUTPUT FIELDS ###\n"
-        "Return a single JSON object. Use short, lowercase phrases with no articles and no final punctuation:\n"
+        "Use short, lowercase phrases with no articles and no final punctuation:\n"
         "- 'sex': \"male\" or \"female\"\n"
         "- 'species': lowercase noun (e.g. \"human\", \"dwarf\"); null for an ordinary human\n"
         "- 'age': one of \"child\", \"teen\", \"young\", \"adult\", \"middle-aged\", \"old\"\n"
+        "- 'height': as the text states it, including comparisons\n"
+        "- 'build': height and frame in a short phrase (e.g. \"tall and lean\")\n"
         "- 'hair_color': a colour word\n"
         "- 'hair_style': how the hair is cut or worn\n"
-        "- 'eye_color': a colour word\n"
-        "- 'build': height and frame in a short phrase (e.g. \"tall and lean\", \"short and stocky\")\n"
-        "- 'distinguishing_marks': permanent details only (tattoos, scars, glasses); otherwise null\n\n"
-        "### CRITICAL RESTRICTIONS (STRICTLY ENFORCED) ###\n"
-        "1. NO CLOTHING: Do not extract suits, jackets, raincoats, hats, or attire.\n"
-        "2. NO TRANSIENT GESTURES/EXPRESSIONS: Ignore voice, sounds, smiles, frowns, glances, or momentary physical movements.\n"
-        "3. ENTITY SHIELD: Only extract traits if they explicitly describe {character_name}.\n"
-        "4. ONLY PAINTABLE VISUAL DETAILS: Your extractions must describe direct, concrete physical colors, textures, shapes, and tangible sizes. If an artist cannot physically paint it, it is strictly forbidden.\n"
-        "5. NO BLUEPRINT CLICHÉS: Do NOT invent, assume, or default to generic descriptors.\n"
-        "6. Output MUST be a single, valid JSON block. No commentary.\n\n"
+        "- 'eye_color': a colour word\n\n"
         "### CURRENT PROFILE STATE ###\n"
-        "Currently recorded:\n"
+        "Currently recorded (for context; still report anything the passages state, even "
+        "if it differs):\n"
         "{known_traits}\n"
         "Unknown (needs data):\n"
         "{unknown_traits}\n\n"
@@ -676,11 +712,11 @@ def get_default_character_template() -> str:
         "  \"sex\": \"male\" | \"female\" | null,\n"
         "  \"species\": \"string\" | null,\n"
         "  \"age\": \"child\" | \"teen\" | \"young\" | \"adult\" | \"middle-aged\" | \"old\" | null,\n"
+        "  \"height\": \"string\" | null,\n"
+        "  \"build\": \"string\" | null,\n"
         "  \"hair_color\": \"string\" | null,\n"
         "  \"hair_style\": \"string\" | null,\n"
-        "  \"eye_color\": \"string\" | null,\n"
-        "  \"build\": \"string\" | null,\n"
-        "  \"distinguishing_marks\": \"string\" | null\n"
+        "  \"eye_color\": \"string\" | null\n"
         "}}\n"
     )
 
@@ -3168,33 +3204,156 @@ def merge_apostrophe_duplicates(project_id: int, log=None) -> Dict[str, int]:
     return stats
 
 
-def reset_project_characters(project_id: int):
+# Every stored trait/description field a character reset must clear. Includes
+# the retired legacy quartet so the compiler cannot fall back to an old
+# description after the new fields are cleared.
+_RESET_TRAIT_FIELDS = (
+    "sex", "species", "age", "hair_color", "hair_style", "eye_color", "face",
+    "build", "attire", "carried", "notes", "distinguishing_marks",
+    "demographics", "physical_build", "hair_and_face",
+)
+
+
+def _clear_project_character_traits(session: Session, project_id: int) -> None:
+    """Clear all traits/descriptions while keeping characters, aliases and links."""
+    chars = session.exec(
+        select(Character).where(Character.project_id == project_id)).all()
+    char_ids = [c.id for c in chars]
+    if not char_ids:
+        return
+    events = session.exec(
+        select(CharacterTimelineEvent)
+        .where(CharacterTimelineEvent.character_id.in_(char_ids))).all()
+    for event in events:
+        if event.book_id is not None:
+            # Change points are pure trait data. Leaving an emptied snapshot
+            # behind would keep winning position resolution over the Base once
+            # the description filler refills it.
+            session.delete(event)
+            continue
+        for field in _RESET_TRAIT_FIELDS:
+            setattr(event, field, None)
+        event.visual_description = None
+        event.source = None
+        session.add(event)
+    for char in chars:
+        if getattr(char, "pinned_traits", None):
+            char.pinned_traits = None
+            session.add(char)
+
+
+def _split_project_aliases_into_characters(session: Session,
+                                           project_id: int) -> None:
+    """Delete aliases after turning each distinct alias into its own character.
+
+    Canonical character names stay in place; aliases that duplicate an existing
+    character's name are dropped rather than duplicated. Each new character gets
+    a Base State row and copies its owner's book links so it appears in the same
+    volumes when the user re-merges the cast.
     """
-    Completely wipes all characters, aliases, book links, and timeline events for a project.
-    Resets the characters.json file to an empty state.
+    chars = session.exec(
+        select(Character).where(Character.project_id == project_id)).all()
+    char_ids = [c.id for c in chars]
+    if not char_ids:
+        return
+    aliases = session.exec(
+        select(CharacterAlias)
+        .where(CharacterAlias.character_id.in_(char_ids))).all()
+    links_by_char: Dict[int, List[int]] = {}
+    for link in session.exec(
+            select(CharacterBookLink)
+            .where(CharacterBookLink.character_id.in_(char_ids))).all():
+        links_by_char.setdefault(link.character_id, []).append(link.book_id)
+
+    names = {clean_character_key(c.name) for c in chars
+             if (c.name or "").strip()}
+    created_by_key: Dict[str, Character] = {}
+    created_links: Dict[int, set] = {}
+
+    for alias in aliases:
+        text = clean_character_tag(alias.alias or "")
+        key = clean_character_key(text)
+        owner_books = links_by_char.get(alias.character_id, [])
+        if key and key not in created_by_key and key not in names:
+            new_char = Character(
+                project_id=project_id, name=text, origin="Alias Split",
+                merge_checked=False, hit_count=0)
+            session.add(new_char)
+            session.flush()
+            session.add(CharacterTimelineEvent(
+                character_id=new_char.id, book_id=None, chapter_num=0,
+                shot_num=0, label="Base State"))
+            created_by_key[key] = new_char
+            names.add(key)
+            created_links[new_char.id] = set()
+        new_char = created_by_key.get(key)
+        if new_char is not None:
+            for book_id in owner_books:
+                if book_id not in created_links[new_char.id]:
+                    session.add(CharacterBookLink(
+                        character_id=new_char.id, book_id=book_id))
+                    created_links[new_char.id].add(book_id)
+        session.delete(alias)
+
+    # Splitting aliases back out invalidates earlier merge decisions.
+    for char in chars:
+        if getattr(char, "merge_checked", False):
+            char.merge_checked = False
+            session.add(char)
+
+
+def reset_project_characters(project_id: int, mode: str = "all"):
+    """Reset character data at one of three levels.
+
+    ``mode``:
+      ``"traits"`` - clear every trait/description and book-specific change
+        point, keeping characters, aliases, book links and merge state.
+      ``"traits_aliases"`` - as ``"traits"``, then delete all aliases after
+        converting each distinct alias into its own character for re-merging.
+      ``"all"`` (default, the old behaviour) - delete every character, alias,
+        book link, timeline event and state modifier for the project.
     """
+    if mode not in ("traits", "traits_aliases", "all"):
+        raise ValueError(f"unknown character reset mode: {mode!r}")
+
     with Session(engine) as session:
-        chars = session.exec(select(Character).where(Character.project_id == project_id)).all()
+        chars = session.exec(
+            select(Character).where(Character.project_id == project_id)).all()
         char_ids = [c.id for c in chars]
 
-        if char_ids:
-            aliases = session.exec(select(CharacterAlias).where(CharacterAlias.character_id.in_(char_ids))).all()
-            for a in aliases:
-                session.delete(a)
+        if mode == "traits":
+            _clear_project_character_traits(session, project_id)
+        elif mode == "traits_aliases":
+            _clear_project_character_traits(session, project_id)
+            _split_project_aliases_into_characters(session, project_id)
+        else:
+            if char_ids:
+                aliases = session.exec(select(CharacterAlias).where(CharacterAlias.character_id.in_(char_ids))).all()
+                for a in aliases:
+                    session.delete(a)
 
-            book_links = session.exec(select(CharacterBookLink).where(CharacterBookLink.character_id.in_(char_ids))).all()
-            for bl in book_links:
-                session.delete(bl)
+                book_links = session.exec(select(CharacterBookLink).where(CharacterBookLink.character_id.in_(char_ids))).all()
+                for bl in book_links:
+                    session.delete(bl)
 
-            events = session.exec(select(CharacterTimelineEvent).where(CharacterTimelineEvent.character_id.in_(char_ids))).all()
-            for e in events:
-                session.delete(e)
+                events = session.exec(select(CharacterTimelineEvent).where(CharacterTimelineEvent.character_id.in_(char_ids))).all()
+                for e in events:
+                    session.delete(e)
 
-            for c in chars:
-                session.delete(c)
+                modifiers = session.exec(
+                    select(CharacterStateModifier)
+                    .where(CharacterStateModifier.character_id.in_(char_ids))).all()
+                for m in modifiers:
+                    session.delete(m)
+
+                for c in chars:
+                    session.delete(c)
 
         session.commit()
 
+    if mode == "traits_aliases":
+        from services.character_organizer import recalculate_project_character_hits
+        recalculate_project_character_hits(project_id)
     save_project_characters_to_json(project_id)
 
 def link_character_to_book(character_id: int, book_id: int, session: Optional[Session] = None) -> bool:
