@@ -6,6 +6,7 @@ from sqlmodel import Session, select
 from database.models import Project, Book
 from ui import state
 from database.connection import get_setting, engine
+from ui.components.tab_guides import TabGuideDialog
 
 # Shared Playground render methods
 from ui.pages.project.style_playground import render_style_playground_tab, open_style_chooser_modal_globally
@@ -1689,6 +1690,10 @@ def render_project_tabs(
 
     state.global_preview_dialog = global_preview_dialog
 
+    # One reusable first-run guide modal for all project tabs (opened from the
+    # Guide button beside the tab bar, or automatically on first visit).
+    tab_guide = TabGuideDialog()
+
     # Reusable Rollback Configuration Radio Modal
     # --- Stage-scoped re-run -------------------------------------------------
     # Separate from the rollback dialog below: rollback archives files to force a
@@ -1915,6 +1920,10 @@ def render_project_tabs(
                 state.packager_playground = PackagerPlayground(project.id, project.name)
             state.packager_playground.render(project, books)
 
+        # First time this tab is opened: show its short guide, unless the user
+        # turned automatic guides off or has already seen this one.
+        tab_guide.maybe_open(active)
+
     tab_switch_guard = {"programmatic": False}
 
     def handle_tab_change(e):
@@ -1956,13 +1965,21 @@ def render_project_tabs(
 
     state.select_project_tab_cb = open_project_tab
 
-    with ui.tabs(on_change=handle_tab_change).classes('w-full border-b') as project_tabs:
-        tab_dash = ui.tab('Dashboard', icon='dashboard')
-        tab_src = ui.tab('Source Text', icon='menu_book')
-        tab_play = ui.tab('Prompt-Gen Playground', icon='science')
-        tab_char = ui.tab('Characters', icon='face')
-        tab_style = ui.tab('Style & Workflows', icon='brush')
-        tab_pack = ui.tab('OIS Packager', icon='inventory_2')
+    with ui.row().classes('w-full items-center justify-between gap-2 border-b flex-nowrap'):
+        with ui.tabs(on_change=handle_tab_change).classes('flex-1 border-b-0 min-w-0') as project_tabs:
+            tab_dash = ui.tab('Dashboard', icon='dashboard')
+            tab_src = ui.tab('Source Text', icon='menu_book')
+            tab_play = ui.tab('Prompt-Gen Playground', icon='science')
+            tab_char = ui.tab('Characters', icon='face')
+            tab_style = ui.tab('Style & Workflows', icon='brush')
+            tab_pack = ui.tab('OIS Packager', icon='inventory_2')
+        ui.button(
+            'Guide',
+            icon='help_outline',
+            on_click=lambda: tab_guide.open(state.active_project_tab),
+        ).props('flat dense no-caps').classes(
+            'text-[11px] text-slate-500 hover:text-blue-600 shrink-0'
+        ).tooltip('How this tab works — reopen its guide').mark('project-tab-guide-button')
         
     project_tabs.bind_value(state, 'active_project_tab')
         

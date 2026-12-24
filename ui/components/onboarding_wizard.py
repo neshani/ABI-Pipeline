@@ -43,7 +43,7 @@ class OnboardingWizard:
             "llm_model": self.settings.get("llm_model", "local-model"),
             "comfy_path": self.settings.get("comfy_path", ""),
             "comfy_url": self.settings.get("comfy_url", "http://127.0.0.1:8188"),
-            "selected_starters": ["sdxl_base", "sdxl_lora", "z_image_turbo", "z_image_turbo_lora", "anima_lora"],
+            "selected_starters": ["sdxl_base", "sdxl_lora", "z_image_turbo", "z_image_turbo_lora", "anima_lora", "moss_image_2_loras"],
             "wizard_completed": False
         }
 
@@ -493,6 +493,19 @@ class OnboardingWizard:
                 "_meta": { "title": "Load LoRA" }
               }
             }
+
+        if "moss_image_2_loras" in starters:
+            # Shipped as a JSON asset rather than an inline literal: the MOSS
+            # workflow carries its own long system-prompt node, and the file is
+            # the same one its exported API JSON uses.
+            moss_path = (Path(__file__).resolve().parents[2] / "static"
+                         / "starter_workflows"
+                         / "moss_image_base_t2i_2_loras.json")
+            try:
+                with open(moss_path, "r", encoding="utf-8") as f:
+                    default_flows["moss_image_base_t2i_2_loras.json"] = json.load(f)
+            except Exception:
+                pass
         
         for name, data in default_flows.items():
             file_path = wf_dir / name
@@ -641,6 +654,8 @@ class OnboardingWizard:
                         self.suggested_workflow = "z_image_turbo_lora.json"
                     elif "anima" in first:
                         self.suggested_workflow = "anima_lora.json"
+                    elif "moss" in first:
+                        self.suggested_workflow = "moss_image_base_t2i_2_loras.json"
                     else:
                         self.suggested_workflow = "sdxl_lora.json"
 
@@ -972,7 +987,8 @@ class OnboardingWizard:
                     ("sdxl_lora", "SDXL + LoRA", "SDXL pipeline pre-configured with a LoRA loader and standard latent parameters."),
                     ("z_image_turbo", "Z-Image Turbo", "High-efficiency Z-Image / AuraFlow pipeline without a LoRA node."),
                     ("z_image_turbo_lora", "Z-Image Turbo + LoRA", "Z-Image / AuraFlow pipeline pre-configured with an active LoRA loader node."),
-                    ("anima_lora", "Anima + LoRA", "Specialized Qwen/Anima-based generation pipeline utilizing an active LoRA loader.")
+                    ("anima_lora", "Anima + LoRA", "Specialized Qwen/Anima-based generation pipeline utilizing an active LoRA loader."),
+                    ("moss_image_2_loras", "MOSS-Image + 2 LoRAs", "MOSS-Image pipeline with a base LoRA and style LoRA loader, built for fast, detailed illustration.")
                 ]
 
                 for slug, title, desc in starters_config:

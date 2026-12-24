@@ -25,6 +25,7 @@ from ui.pages.project.characters_tab import get_character_frequency_map
 from ui.components.prompt_editor_view import render_prompt_editor_view
 from ui.components.autocomplete import PromptAutocompleteManager
 from ui.components.quick_characters_modal import QuickCharactersModal
+from ui.components.tab_guides import TabGuideDialog
 from ui import state
 
 try:
@@ -514,6 +515,9 @@ def render_book_tabs(book_id: int):
             return
 
     ensure_book_orders(project.id)
+
+    # Reusable first-run guide modal for the book workspace.
+    book_guide = TabGuideDialog()
 
     project_name = project.name
     book_name = book.name
@@ -1898,6 +1902,13 @@ def render_book_tabs(book_id: int):
             btn_view_editor.on('click', lambda: swap_view_mode('Editor'))
             update_view_mode_styles(state.book_view_mode)
 
+        ui.button(
+            icon='help_outline',
+            on_click=lambda: book_guide.open("Book Workspace"),
+        ).props('flat round dense size=sm').classes(
+            'text-slate-500 hover:text-blue-600 shrink-0'
+        ).tooltip('Book workspace guide').mark('book-workspace-guide-button')
+
     modal_img_el = None
     modal_placeholder = None
     modal_quote_el = None
@@ -2368,3 +2379,6 @@ def render_book_tabs(book_id: int):
             repaint_gallery()
 
     state.book_update_timer = ui.timer(3.0, check_for_image_updates)
+
+    # First time a book workspace opens, show its guide (unless disabled/seen).
+    book_guide.maybe_open("Book Workspace")

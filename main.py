@@ -269,6 +269,7 @@ DEFAULT_SETTINGS = {
     "enable_desktop_notifications": False,
     "notification_threshold": 30,
     "save_word_timestamps": True,
+    "show_tab_guides": True,
     "wizard_completed": False
 }
 

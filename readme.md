@@ -154,7 +154,7 @@ The wizard guides you through the following configurations:
 1. **Transcription Engine (Optional):** Select your preferred transcription engine. Note that if you choose to install the local transcription backend, you must restart the application once setup completes before transcription tasks can run.
 2. **LLM Configuration:** Specify the host port URL for your local or remote LLM (such as Ollama or LM Studio).
 3. **ComfyUI Integration:** Set the path to your ComfyUI base directory along with the ComfyUI API host URL.
-4. **Starter Workflows:** Choose from pre-packaged workflows (like SDXL Base) to unpack into your local `./workflows/` folder.
+4. **Starter Workflows:** Choose from pre-packaged workflows (SDXL Base, SDXL + LoRA, Z-Image Turbo, Z-Image Turbo + LoRA, Anima + LoRA, and MOSS-Image + 2 LoRAs) to unpack into your local `./workflows/` folder. Starter workflows reference the model and LoRA filenames they were built with; if your installed filenames differ, select yours in **Style & Workflows → Engine & Workflow Settings (Overrides)** or edit the workflow JSON.
 
 ---
 

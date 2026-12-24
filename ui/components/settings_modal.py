@@ -3,6 +3,7 @@ import asyncio
 import httpx
 import sys
 from database.connection import set_setting
+from ui.components.tab_guides import guides_enabled, reset_tab_guides
 from services.installer import (
     check_dependencies, 
     check_model_downloaded, 
@@ -443,6 +444,12 @@ class SettingsModal:
             saved_model = 'local-model'
             self.settings['llm_model'] = saved_model
 
+        self.settings['show_tab_guides'] = guides_enabled()
+        try:
+            self.guides_checkbox.set_value(self.settings['show_tab_guides'])
+        except Exception:
+            pass
+
         if saved_model not in self.model_select.options:
             self.model_select.options = [saved_model]
         
@@ -639,6 +646,36 @@ class SettingsModal:
                         value=int(self.settings.get('notification_threshold', 30)),
                         placeholder='e.g., 30'
                     ).bind_value(self.settings, 'notification_threshold').classes('w-full').tooltip('Only notifies if the batch contains at least this many processed items')
+
+            # 2b. First-run tab guides
+            with ui.expansion('Tab Guides & First-Run Helpers', icon='help_outline').classes('w-full border rounded-lg bg-slate-50/50'):
+                with ui.column().classes('w-full p-4 gap-3 bg-white'):
+                    ui.label(
+                        'Each project tab and the book workspace opens a short guide the '
+                        'first time you visit it. Reopen any guide at any time from the '
+                        'Guide button on the page.'
+                    ).classes('text-[11px] text-slate-500 leading-normal')
+                    self.guides_checkbox = ui.checkbox(
+                        'Show tab guides on first visit',
+                        value=bool(self.settings.get('show_tab_guides', True)),
+                    ).bind_value(self.settings, 'show_tab_guides').classes('text-xs')
+
+                    def reset_guides() -> None:
+                        reset_tab_guides()
+                        self.settings['show_tab_guides'] = True
+                        try:
+                            self.guides_checkbox.set_value(True)
+                        except Exception:
+                            pass
+                        ui.notify('Tab guides reset - each tab will show its guide once again.',
+                                  type='info')
+
+                    ui.button(
+                        'Reset Seen Guides',
+                        icon='restart_alt',
+                        on_click=reset_guides,
+                    ).classes('text-xs').props('outline').tooltip(
+                        'Makes every tab guide open again on your next visit.')
 
             # 3. STT Selection & Configuration
             with ui.expansion('Transcription Setup', icon='construction', value=False).classes('w-full border rounded-lg bg-slate-50/50'):

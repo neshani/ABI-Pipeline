@@ -17,6 +17,29 @@ from services.character_manager import replace_character_tags_in_prompt
 from services import style_library
 from services import compat
 
+def _spawn_ui_task(coro_fn: Callable, *args, **kwargs):
+    """Start a background coroutine with the caller's UI client context.
+
+    ``asyncio.create_task`` alone gives the new task an empty NiceGUI slot
+    stack, so any ``ui.notify`` / UI update after the first ``await`` raises
+    "The current slot cannot be determined". Capturing the client in the
+    calling handler (or page render) and entering it for the task's lifetime
+    keeps those updates valid without blocking the event handler.
+    """
+    try:
+        client = ui.context.client
+    except Exception:
+        client = None
+
+    async def runner():
+        if client is not None:
+            with client:
+                return await coro_fn(*args, **kwargs)
+        return await coro_fn(*args, **kwargs)
+
+    return asyncio.create_task(runner())
+
+
 # Module-level dialog and state holders
 contact_sheet_dialog_ref = None
 contact_sheet_base64 = ""
@@ -1186,7 +1209,7 @@ def test_style_preset(project_name: str) -> None:
             state.add_console_log(
                 "[Style-Playground] Scene sample did not match the active shot type - re-sampled."
             )
-    asyncio.create_task(execute_style_playground_batch(project_name))
+    _spawn_ui_task(execute_style_playground_batch, project_name)
 
 
 def _commit_text_field(field: str, value: str, role: Optional[str] = None) -> None:
@@ -1522,7 +1545,7 @@ def handle_style_workflow_change(val: str, clear_overrides: bool = True):
                     expansion_states[node_id] = expansion_states.get(node_id, False)
 
             # Fire-and-forget back-end loading of drop-down options from ComfyUI API and CSV
-            asyncio.create_task(async_load_comfy_and_lora_choices())
+            _spawn_ui_task(async_load_comfy_and_lora_choices)
             
         except Exception as e:
             ui.notify(f"Failed to analyze workflow: {str(e)}", type="warning")
@@ -2052,7 +2075,7 @@ def render_workflow_overrides_ui():
                     ui.icon('cloud_off', color='rose', size='xs')
                     ui.label("ComfyUI Connection Missing").classes('font-bold text-[12px]')
                 ui.label("Your local ComfyUI application is offline or unreachable. Dropdowns will be empty or limited to cached fallbacks. Launch ComfyUI to reload models.").classes('text-[10px] leading-relaxed text-rose-700')
-                ui.button("Retry Connection", icon="sync", on_click=lambda: asyncio.create_task(async_load_comfy_and_lora_choices())) \
+                ui.button("Retry Connection", icon="sync", on_click=lambda: _spawn_ui_task(async_load_comfy_and_lora_choices)) \
                     .classes('bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold px-2 py-1 h-7 mt-1 rounded self-start')
 
         for node_id, data in state.style_discovered_params.items():
@@ -2862,7 +2885,7 @@ def render_style_playground_tab(project, save_project_settings_cb=None):
     # Make sure loras list is hydrated and Comfy choices start loading asynchronously
     load_associated_loras()
     if state.style_selected_workflow:
-        asyncio.create_task(async_load_comfy_and_lora_choices())
+        _spawn_ui_task(async_load_comfy_and_lora_choices)
 
     # 75% Left Column (3fr), 25% Right Column (1fr) split
     with ui.grid(columns='3fr 1fr').classes('w-full gap-4 items-start'):
@@ -3133,7 +3156,7 @@ def render_style_playground_tab(project, save_project_settings_cb=None):
                 ui.button(
                     'Render',
                     icon='play_arrow',
-                    on_click=lambda: asyncio.create_task(execute_style_freeform_batch(project.name))
+                    on_click=lambda: _spawn_ui_task(execute_style_freeform_batch, project.name)
                 ).classes('bg-blue-600 text-white text-xs font-bold')
 
     # Create the static, persistent modal structure once
