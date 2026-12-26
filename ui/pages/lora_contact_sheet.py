@@ -1,5 +1,6 @@
 # ui/pages/lora_contact_sheet.py
 import os
+import base64
 import csv
 import uuid
 import time
@@ -74,6 +75,33 @@ def get_prompts_count() -> int:
         except Exception:
             pass
     return len(DEFAULT_PROMPTS)
+
+
+def existing_benchmark_frames(lora_id: str, prompt_count: Optional[int] = None) -> Dict[int, Path]:
+    """Frames already saved for a LoRA, keyed by 0-based prompt index."""
+    out_dir = LORA_LIB_DIR / lora_id
+    frames: Dict[int, Path] = {}
+    if not out_dir.exists():
+        return frames
+    for path in out_dir.glob("*.png"):
+        if not path.stem.isdigit():
+            continue
+        idx = int(path.stem) - 1
+        if idx < 0 or (prompt_count is not None and idx >= prompt_count):
+            continue
+        try:
+            if path.stat().st_size > 0:
+                frames[idx] = path
+        except OSError:
+            continue
+    return frames
+
+
+def _frame_data_url(path: Path) -> Optional[str]:
+    try:
+        return f"data:image/png;base64,{base64.b64encode(path.read_bytes()).decode('utf-8')}"
+    except Exception:
+        return None
 
 def init_lora_library():
     LORA_LIB_DIR.mkdir(parents=True, exist_ok=True)
@@ -307,7 +335,7 @@ def lora_target_warning(workflow_name: str) -> str:
 
 
 # --- ASYNC EXECUTION ENGINE ---
-async def run_benchmark_task(lora_ids: List[str]):
+async def run_benchmark_task(lora_ids: List[str], resume: bool = True):
     state.lora_tool_generating = True
     state.lora_tool_cancel_flag = False
     
@@ -364,27 +392,44 @@ async def run_benchmark_task(lora_ids: List[str]):
                 continue
                 
             out_dir = LORA_LIB_DIR / lora_id
+            if not resume and out_dir.exists():
+                shutil.rmtree(out_dir)
             out_dir.mkdir(parents=True, exist_ok=True)
-            
+
+            resumable: Dict[int, str] = {}
+            if resume:
+                for frame_idx, frame_path in existing_benchmark_frames(lora_id, len(prompts)).items():
+                    data_url = _frame_data_url(frame_path)
+                    if data_url:
+                        resumable[frame_idx] = data_url
+            live_frames: List[Optional[str]] = [resumable.get(i) for i in range(len(prompts))]
+
             lora["status"] = "Generating"
             state.lora_tool_progress = {"lora_id": lora_id, "current": 0, "total": len(prompts)}
+            state.lora_tool_live_images[lora_id] = live_frames
             save_lora_library_full()
             render_lora_sidebar.refresh()
             render_lora_workspace.refresh()
             
             start_time = time.time()
             cancelled_this_lora = False
+            rendered_count = 0
             
             for idx, prompt_text in enumerate(prompts):
                 if state.lora_tool_cancel_flag:
                     cancelled_this_lora = True
                     break
-                    
+                if idx in resumable:
+                    continue
+
+                rendered_count += 1
                 state.lora_tool_progress = {
                     "lora_id": lora_id,
                     "current": idx + 1,
                     "total": len(prompts)
                 }
+                if state.lora_tool_active_lora_id == lora_id:
+                    render_lora_workspace.refresh()
                 
                 overrides = {
                     lora_node_id: {
@@ -412,37 +457,44 @@ async def run_benchmark_task(lora_ids: List[str]):
                     )
                     
                 img_bytes, logs = await asyncio.to_thread(render_block)
-                
+
                 if img_bytes:
                     img_path = out_dir / f"{idx+1:02d}.png"
                     with open(img_path, "wb") as f:
                         f.write(img_bytes)
-                        
+
+                live = state.lora_tool_live_images.setdefault(lora_id, [None] * len(prompts))
+                if idx < len(live):
+                    if img_bytes:
+                        encoded = base64.b64encode(img_bytes).decode("utf-8")
+                        live[idx] = f"data:image/png;base64,{encoded}"
+                    else:
+                        live[idx] = ""
+                if state.lora_tool_active_lora_id == lora_id:
+                    render_lora_workspace.refresh()
             if cancelled_this_lora:
                 lora["status"] = "Pending"
-                # Wipe the folder cleanly so we don't end up with fragmented contact sheets
-                if out_dir.exists():
-                    shutil.rmtree(out_dir)
+                # Keep finished frames on disk so the next run resumes at the first missing image.
                 save_lora_library_full()
             elif not state.lora_tool_cancel_flag:
                 end_time = time.time()
-                avg_time = (end_time - start_time) / len(prompts)
-                lora["avg_render_time"] = f"{avg_time:.2f}"
+                if rendered_count > 0:
+                    avg_time = (end_time - start_time) / rendered_count
+                    lora["avg_render_time"] = f"{avg_time:.2f}"
                 lora["status"] = "Completed"
                 save_lora_library_full()
 
     finally:
-        # Fallback Cleanup: Revert any lingering "Generating" state anywhere in the library to Pending
+        # Fallback Cleanup: Revert any lingering "Generating" state anywhere in the library to Pending.
+        # Partial frames stay on disk so a later run can resume them.
         for l in state.lora_library:
             if l["status"] == "Generating":
                 l["status"] = "Pending"
-                p_dir = LORA_LIB_DIR / l["id"]
-                if p_dir.exists():
-                    shutil.rmtree(p_dir)
                     
         save_lora_library_full()
         state.lora_tool_generating = False
         state.lora_tool_progress = {}
+        state.lora_tool_live_images.clear()
         render_lora_sidebar.refresh()
         render_lora_workspace.refresh()
 
@@ -955,33 +1007,63 @@ def render_lora_workspace():
 
         if active_lora["status"] == "Pending":
             p_count = get_prompts_count()
+            existing_frames = existing_benchmark_frames(active_lora["id"], p_count)
+            remaining_count = max(0, p_count - len(existing_frames))
+            if existing_frames:
+                heading = 'Resume Benchmark'
+                detail = f'{len(existing_frames)} of {p_count} frames are already saved — {remaining_count} remaining.'
+                button_label = f'Resume {remaining_count}-Image Benchmark' if remaining_count else 'Finish Benchmark'
+            else:
+                heading = 'Ready to Benchmark'
+                detail = f'This will generate {p_count} images using your default prompts to evaluate the style and render speed.'
+                button_label = f'Start {p_count}-Image Benchmark'
             with ui.column().classes('w-full h-64 bg-slate-50 border border-dashed rounded-xl p-8 items-center justify-center gap-4'):
                 ui.icon('speed', size='64px').classes('text-blue-200')
-                ui.label('Ready to Benchmark').classes('text-lg font-bold text-slate-700')
-                ui.label(f'This will generate {p_count} images using your default prompts to evaluate the style and render speed.').classes('text-sm text-slate-500 text-center max-w-md')
+                ui.label(heading).classes('text-lg font-bold text-slate-700')
+                ui.label(detail).classes('text-sm text-slate-500 text-center max-w-md')
                 if not state.lora_tool_generating:
-                    ui.button(f'Start {p_count}-Image Benchmark', icon='play_arrow', on_click=lambda: asyncio.create_task(run_benchmark_task([active_lora["id"]]))).classes('bg-blue-600 hover:bg-blue-700 text-white font-bold px-6 py-2 mt-2 shadow-sm')
+                    ui.button(button_label, icon='play_arrow', on_click=lambda: asyncio.create_task(run_benchmark_task([active_lora["id"]]))).classes('bg-blue-600 hover:bg-blue-700 text-white font-bold px-6 py-2 mt-2 shadow-sm')
 
         elif active_lora["status"] == "Generating":
             p_count = get_prompts_count()
-            with ui.column().classes('w-full h-64 bg-blue-50 border border-blue-200 border-dashed rounded-xl p-8 items-center justify-center gap-4'):
-                ui.spinner(size='xl', color='blue-500')
-                
-                progress_label = ui.label().classes('text-lg font-bold text-blue-800')
-                progress_label.bind_text_from(
-                    state, 
-                    'lora_tool_progress', 
-                    backward=lambda p, pc=p_count: f"Rendering Image {p.get('current', 0)} of {p.get('total', pc)}"
-                )
-                
-                progress_bar = ui.linear_progress(show_value=False).classes('w-64 h-2 rounded-full')
-                progress_bar.bind_value_from(
-                    state, 
-                    'lora_tool_progress', 
-                    backward=lambda p, pc=p_count: p.get("current", 0) / max(1, p.get("total", pc))
-                )
-                
-                ui.button('Cancel Generation', icon='stop', on_click=cancel_generation).props('flat').classes('text-rose-500 mt-2')
+            progress = state.lora_tool_progress if isinstance(state.lora_tool_progress, dict) else {}
+            total = max(1, int(progress.get("total") or p_count))
+            current_count = min(total, max(0, int(progress.get("current") or 0)))
+            current_idx = current_count - 1
+            live_images = list(state.lora_tool_live_images.get(active_lora["id"], []))
+            if len(live_images) < total:
+                live_images.extend([None] * (total - len(live_images)))
+
+            with ui.column().classes('w-full bg-blue-50 border border-blue-200 rounded-xl p-4 gap-3'):
+                with ui.row().classes('w-full items-center justify-between gap-4 flex-nowrap'):
+                    with ui.row().classes('items-center gap-2 min-w-0'):
+                        ui.spinner(size='md', color='blue-500')
+                        ui.label(f"Rendering Image {current_count} of {total}").classes('text-sm font-bold text-blue-800')
+                    ui.button('Cancel Generation', icon='stop', on_click=cancel_generation).props('flat dense').classes('text-rose-500 flex-shrink-0')
+
+                ui.linear_progress(value=current_count / max(1, total), show_value=False).classes('w-full h-2 rounded-full')
+
+                completed_images = [img for img in live_images[:total] if img]
+                with ui.grid(columns=5).classes('w-full gap-3'):
+                    for idx in range(total):
+                        img_data = live_images[idx]
+                        with ui.card().classes('p-0 overflow-hidden border shadow-sm'):
+                            if img_data:
+                                preview_idx = sum(1 for img in live_images[:idx] if img)
+                                ui.image(img_data).classes('w-full h-48 object-cover cursor-pointer') \
+                                    .on('click', lambda p=img_data, i=preview_idx, img_list=list(completed_images): open_preview(p, i, img_list))
+                            elif img_data == "":
+                                with ui.column().classes('w-full h-48 items-center justify-center bg-slate-50 gap-1'):
+                                    ui.icon('broken_image', size='sm').classes('text-slate-300')
+                                    ui.label('No image returned').classes('text-[10px] text-slate-400')
+                            elif idx == current_idx:
+                                with ui.column().classes('w-full h-48 items-center justify-center bg-slate-50 border border-dashed gap-1'):
+                                    ui.spinner(size='sm', color='blue')
+                                    ui.label('Rendering...').classes('text-[10px] text-slate-400')
+                            else:
+                                with ui.column().classes('w-full h-48 items-center justify-center bg-slate-50 gap-1'):
+                                    ui.icon('schedule', size='sm').classes('text-slate-300')
+                                    ui.label(f'Frame {idx + 1}').classes('text-[10px] text-slate-400')
 
         elif active_lora["status"] == "Completed":
             out_dir = LORA_LIB_DIR / active_lora["id"]
@@ -1011,7 +1093,7 @@ def render_lora_workspace():
                         ui.button(
                             'Regenerate All',
                             icon='refresh',
-                            on_click=lambda lid=active_lora["id"]: asyncio.create_task(run_benchmark_task([lid]))
+                            on_click=lambda lid=active_lora["id"]: asyncio.create_task(run_benchmark_task([lid], resume=False))
                         ).props('flat').classes('text-slate-500 hover:text-blue-600 text-xs font-bold h-9')
             
             with ui.grid(columns=5).classes('w-full gap-4'):

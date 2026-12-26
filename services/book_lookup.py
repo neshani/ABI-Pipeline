@@ -135,11 +135,99 @@ def _canonical_name(text: str) -> str:
     return normalize_character_text(text)
 
 
+_SENTENCE_END = re.compile(r'[.!?]["\'”’)\]]*(?=\s)')
+
+
+def _sentences_of(text: str) -> List[str]:
+    """Whole sentences in ``text``, keeping closing quotes and punctuation."""
+    sentences: List[str] = []
+    start = 0
+    for match in _SENTENCE_END.finditer(text):
+        end = match.end()
+        sentence = text[start:end].strip()
+        if sentence:
+            sentences.append(sentence)
+        start = end
+    tail = text[start:].strip()
+    if tail:
+        sentences.append(tail)
+    return sentences
+
+
+def _word_groups(text: str, limit: int) -> List[str]:
+    """Last-resort split for a single unpunctuated run longer than ``limit``."""
+    groups: List[str] = []
+    current = ""
+    for word in text.split():
+        while len(word) > limit:
+            if current:
+                groups.append(current)
+                current = ""
+            groups.append(word[:limit])
+            word = word[limit:]
+        if not current:
+            current = word
+        elif len(current) + 1 + len(word) <= limit:
+            current += " " + word
+        else:
+            groups.append(current)
+            current = word
+    if current:
+        groups.append(current)
+    return groups
+
+
+def _sentence_groups(text: str, limit: int = MAX_PARAGRAPH_CHARS) -> List[str]:
+    """Group whole sentences into passages no longer than ``limit``.
+
+    The split is blind: it never looks at names or appearance words, so every
+    character sees the same passages for a scene. A sentence longer than the
+    limit falls back to a word split rather than being cut mid-word.
+    """
+    groups: List[str] = []
+    current = ""
+    for sentence in _sentences_of(text):
+        pieces = ([sentence] if len(sentence) <= limit
+                  else _word_groups(sentence, limit))
+        for piece in pieces:
+            if not current:
+                current = piece
+            elif len(current) + 1 + len(piece) <= limit:
+                current = f"{current} {piece}"
+            else:
+                groups.append(current)
+                current = piece
+    if current:
+        groups.append(current)
+    return groups
+
+
 def paragraphs_of(transcript: str) -> List[str]:
+    """Bounded passages: natural paragraphs, with oversized blocks split.
+
+    Most transcripts use blank lines between paragraphs, and those paragraphs are
+    kept whole. A transcript whose blank-line blocks are whole chapters (or any
+    other block longer than ``MAX_PARAGRAPH_CHARS``) is split on sentence
+    boundaries into groups that fit the same limit. Without that, candidate
+    selection takes only a window around the first mention in each chapter and
+    cannot see a description later in the chapter.
+
+    The split is deliberately blind - no character names or appearance
+    vocabulary - so segmentation is the same for every lookup in a project.
+    """
     # Folded before the split, so every paragraph scan below sees the ASCII
     # apostrophe that names are stored with.
     text = _fold_apostrophes(transcript).replace("\r\n", "\n")
-    return [_clean(p) for p in re.split(r"\n\s*\n", text) if p.strip()]
+    passages: List[str] = []
+    for block in re.split(r"\n\s*\n", text):
+        block = _clean(block)
+        if not block:
+            continue
+        if len(block) <= MAX_PARAGRAPH_CHARS:
+            passages.append(block)
+        else:
+            passages.extend(_sentence_groups(block))
+    return passages
 
 
 def name_patterns(aliases: Sequence[str]) -> List["re.Pattern"]:

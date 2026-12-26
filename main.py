@@ -1919,7 +1919,7 @@ state.active_header_refresh = header_controls.refresh
 
 def launch_comfyui():
     """Launches ComfyUI using its native run_nvidia_gpu.bat without injecting custom arguments or virtual environment DLLs."""
-    comfy_path_str = get_setting("comfy_path", "F:/AI/ComfyUI/ComfyUI")
+    comfy_path_str = get_setting("comfy_path", "C:/ComfyUI/ComfyUI")
     if not comfy_path_str:
         ui.notify("ComfyUI path is not configured in settings.", type="warning")
         return
