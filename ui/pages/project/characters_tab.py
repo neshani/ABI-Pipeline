@@ -1620,10 +1620,31 @@ def open_bulk_descriptions_dialog(project: Project, books: List[Book],
         with ui.column().classes('w-full gap-2 px-4 py-3 border-t bg-slate-50/60 '
                                  'shrink-0'):
             progress = ui.label('Ready.').classes('text-[11px] text-slate-600')
+            progress_bar = ui.linear_progress(value=0, show_value=False) \
+                .classes('w-full h-1.5 rounded-full')
+            progress_bar.visible = False
+            pass_list = ui.column().classes('w-full gap-0')
+            pass_list.visible = False
             results = ui.column().classes(
-                'w-full gap-0 max-h-40 overflow-y-auto border rounded-lg bg-white '
+                'w-full gap-0 max-h-32 overflow-y-auto border rounded-lg bg-white '
                 'px-2 py-1')
             results.visible = False
+
+            pass_labels: Dict[str, Any] = {}
+            run_state["step_order"] = []
+
+            def style_step_label(label: Any, text: str, classes: str) -> None:
+                label.set_text(text)
+                label.classes(
+                    classes,
+                    remove='text-slate-400 text-slate-600 text-blue-600 '
+                           'text-emerald-600 text-amber-600 font-medium')
+
+            def pass_text(step_id: str) -> str:
+                order = run_state.get("step_order") or []
+                if not order or step_id not in order:
+                    return ""
+                return f"Pass {order.index(step_id) + 1}/{len(order)} · "
 
             async def do_run(dry: bool = False):
                 if run_state["running"]:
@@ -1635,20 +1656,114 @@ def open_bulk_descriptions_dialog(project: Project, books: List[Book],
                 stop_button.enable()
                 results.clear()
                 results.visible = False
+                pass_list.clear()
+                pass_list.visible = False
+                pass_labels.clear()
+                progress_bar.value = 0
+                progress_bar.visible = False
                 state.description_steps = sorted(steps_state,
                                                  key=lambda s: s["order"])
                 save_project_settings_to_disk(project.id)
 
                 def on_event(payload: Dict) -> None:
-                    if payload["type"] == "start":
-                        progress.set_text(f"Starting: {payload['targets']} "
-                                          f"characters in scope.")
-                    elif payload["type"] == "step":
-                        progress.set_text(f"{step_title(payload['id'])}: "
-                                          f"{payload['targets']} characters…")
-                    elif payload["type"] == "character":
+                    kind = payload.get("type")
+                    if kind == "start":
+                        progress.set_text(
+                            ("DRY RUN · " if dry else "")
+                            + f"Starting: {payload['targets']} characters in scope.")
+                    elif kind == "plan":
+                        pass_list.clear()
+                        pass_labels.clear()
+                        steps = payload.get("steps") or []
+                        run_state["step_order"] = [item["id"] for item in steps]
+                        with pass_list:
+                            for item in steps:
+                                label = ui.label(
+                                    f"○ {step_title(item['id'])} — queued, up to "
+                                    f"{item['targets']}").classes(
+                                    'text-[10px] text-slate-400 leading-tight')
+                                pass_labels[item["id"]] = label
+                        pass_list.visible = bool(steps)
+                    elif kind == "step":
+                        step_id = payload["id"]
+                        title = step_title(step_id)
+                        total = int(payload.get("targets") or 0)
+                        progress_bar.value = 0
+                        progress_bar.visible = True
+                        label = pass_labels.get(step_id)
+                        if label is not None:
+                            style_step_label(
+                                label,
+                                f"● {title} 0/{total} — starting…",
+                                'text-blue-600 font-medium')
+                        progress.set_text(f"{pass_text(step_id)}{title} "
+                                          f"0/{total}…")
+                    elif kind == "step_skipped":
+                        step_id = payload["id"]
+                        reason = payload.get("reason") or "not run"
+                        label = pass_labels.get(step_id)
+                        if label is not None:
+                            style_step_label(
+                                label,
+                                f"– {step_title(step_id)} — skipped "
+                                f"({reason})",
+                                'text-amber-600')
+                        progress.set_text(
+                            f"{pass_text(step_id)}{step_title(step_id)} — "
+                            f"skipped ({reason})")
+                        order = run_state.get("step_order") or []
+                        if order and step_id == order[-1]:
+                            progress_bar.visible = False
+                    elif kind == "step_done":
+                        summary = payload["summary"]
+                        step_id = summary["id"]
+                        title = step_title(step_id)
+                        label = pass_labels.get(step_id)
+                        if summary.get("skipped_reason"):
+                            if label is not None:
+                                style_step_label(
+                                    label,
+                                    f"– {title} — skipped "
+                                    f"({summary['skipped_reason']})",
+                                    'text-amber-600')
+                        elif label is not None:
+                            extra = ""
+                            if summary.get("guessed"):
+                                extra += f", {summary['guessed']} guessed"
+                            if summary.get("failed"):
+                                extra += f", {summary['failed']} failed"
+                            style_step_label(
+                                label,
+                                f"✓ {title} — {summary['targets']} checked, "
+                                f"{summary['filled']} filled, "
+                                f"{summary['fields']} fields{extra}",
+                                ('text-emerald-600' if summary.get("filled")
+                                 else 'text-slate-600'))
+                        order = run_state.get("step_order") or []
+                        if order and step_id == order[-1]:
+                            progress_bar.visible = False
+                    elif kind == "character":
+                        step_id = payload["step"]
+                        title = step_title(step_id)
+                        index = int(payload.get("index") or 0)
+                        total = int(payload.get("targets") or 0)
+                        progress_bar.value = (min(1.0, index / total)
+                                              if total else 1.0)
+                        progress_bar.visible = True
+                        failed = payload["status"] == "failed"
+                        suffix = " (failed)" if failed else ""
+                        label = pass_labels.get(step_id)
+                        if label is not None:
+                            style_step_label(
+                                label,
+                                f"● {title} {index}/{total} — "
+                                f"{payload['name']}{suffix}",
+                                'text-blue-600 font-medium')
+                        progress.set_text(
+                            f"{pass_text(step_id)}{title} {index}/{total} — "
+                            f"{payload['name']}{suffix}")
                         line = payload["name"]
-                        if payload["status"] == "failed":
+                        if failed:
                             line += f" — {payload.get('error') or 'no result'}"
                         else:
                             line += " — " + (", ".join(payload.get("filled") or [])
@@ -1666,8 +1781,6 @@ def open_bulk_descriptions_dialog(project: Project, books: List[Book],
                         with results:
                             ui.label(line).classes('text-[10px] text-slate-600 '
                                                    'leading-tight')
-                        progress.set_text(f"{step_title(payload['step'])}: "
-                                          f"{payload['name']}")
 
                 config = {
                     "reference_path": state.reference_path or "",
@@ -1720,6 +1833,7 @@ def open_bulk_descriptions_dialog(project: Project, books: List[Book],
                     + ("Cancelled. " if report["cancelled"] else "")
                     + description_runner.summarise(report)
                     + f"  ({report['seconds']}s)")
+                progress_bar.visible = False
                 run_state["running"] = False
                 run_button.enable()
                 dry_button.enable()

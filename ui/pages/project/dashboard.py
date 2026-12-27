@@ -496,9 +496,9 @@ def render_transcript_approval_banner(project, ordered_books, output_base, refre
         with ui.column().classes('gap-0 flex-1 min-w-0'):
             ui.label('Unapproved transcripts').classes('text-[11px] font-bold text-amber-800')
             ui.label(', '.join(b.name for b in unapproved)).classes(
-                'text-[10px] text-amber-700 truncate')
+                'text-[10px] text-amber-700 leading-snug break-words w-full')
         ui.button('Approve All', icon='done_all', on_click=approve_all) \
-            .classes('bg-amber-600 hover:bg-amber-700 text-white font-bold text-[10px] px-3 py-1 rounded')
+            .classes('shrink-0 bg-amber-600 hover:bg-amber-700 text-white font-bold text-[10px] px-3 py-1 rounded')
 
 
 def render_pipeline_table(project, ordered_books, rows_by_id, dirs_by_id,

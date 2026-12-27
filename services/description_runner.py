@@ -523,6 +523,12 @@ async def run(project_id: int, *, threshold: int = 0,
     Returns ``{steps: [...], characters: {...}, cancelled: bool, seconds: float}``
     where each step carries its own counts and every character carries the fields
     it gained and the conflicts it raised.
+
+    ``on_event`` receives, in order: ``start`` (scope size), ``plan`` (every
+    enabled step with an upper-bound target count), per step either
+    ``step_skipped`` or ``step`` (the real target count), one ``character`` event
+    per target carrying its ``index``/``targets`` position, ``step_done`` with
+    the step's summary, and finally ``done`` with the report.
     """
     config = dict(config or {})
     llm_url = config.get("llm_url") or get_setting("llm_url", "http://127.0.0.1:11434")
@@ -562,9 +568,21 @@ async def run(project_id: int, *, threshold: int = 0,
     if limit:
         scope = scope[:limit]
     scope_ids = {row["id"] for row in scope}
-    emit({"type": "start", "targets": len(scope)})
-
     enabled = ordered_steps(steps)
+    emit({"type": "start", "targets": len(scope)})
+    # The enabled steps are known up front, so the progress panel can show every
+    # pass before it starts. Totals for later passes are only upper bounds until
+    # their turn: each step re-selects targets after earlier steps have filled
+    # some, and the "step" event replaces the estimate with the real count.
+    locked_count = sum(1 for row in scope if row.get("locked"))
+    emit({"type": "plan", "steps": [
+        {"id": step_id,
+         "targets": max(0, len(scope) - (locked_count
+                                         if step_id == "best_guess" else 0)),
+         "status": "pending"}
+        for step_id in enabled
+    ]})
+
     transcript_ran = False
     for step_id in enabled:
         if should_cancel and should_cancel():
@@ -583,37 +601,48 @@ async def run(project_id: int, *, threshold: int = 0,
             report["steps"].append({"id": step_id, "targets": 0, "filled": 0,
                                     "fields": 0, "failed": 0, "skipped": 0,
                                     "conflicts": 0, "skipped_reason": "nothing left to fill"})
+            emit({"type": "step_skipped", "id": step_id,
+                  "reason": "nothing left to fill"})
             continue
         summary = {"id": step_id, "targets": len(step_rows), "filled": 0,
                    "fields": 0, "failed": 0, "skipped": 0, "conflicts": 0,
                    "dropped": 0, "guessed": 0, "skipped_reason": ""}
-        emit({"type": "step", "id": step_id, "targets": len(step_rows)})
 
         if step_id == "reference" and isinstance(blocks, dict):
             summary["skipped_reason"] = blocks.get("error", "no reference file")
             summary["targets"] = 0
             report["steps"].append(summary)
+            emit({"type": "step_skipped", "id": step_id,
+                  "reason": summary["skipped_reason"]})
             continue
         if step_id == "wiki" and not config.get("wiki_url"):
             summary["skipped_reason"] = "no wiki URL set"
             summary["targets"] = 0
             report["steps"].append(summary)
+            emit({"type": "step_skipped", "id": step_id,
+                  "reason": summary["skipped_reason"]})
             continue
         if step_id == "mcp" and not config.get("mcp_url"):
             summary["skipped_reason"] = "no MCP server set"
             summary["targets"] = 0
             report["steps"].append(summary)
+            emit({"type": "step_skipped", "id": step_id,
+                  "reason": summary["skipped_reason"]})
             continue
         if step_id in ("transcript", "best_guess") and not books:
             summary["skipped_reason"] = "no transcripts found"
             summary["targets"] = 0
             report["steps"].append(summary)
+            emit({"type": "step_skipped", "id": step_id,
+                  "reason": summary["skipped_reason"]})
             continue
 
         if step_id == "transcript":
             transcript_ran = True
 
-        for row in step_rows:
+        emit({"type": "step", "id": step_id, "targets": len(step_rows)})
+
+        for index, row in enumerate(step_rows, start=1):
             if should_cancel and should_cancel():
                 report["cancelled"] = True
                 break
@@ -652,6 +681,7 @@ async def run(project_id: int, *, threshold: int = 0,
                                            "error": result.get("error", "")}
                 emit({"type": "character", "id": row["id"], "name": row["name"],
                       "step": step_id, "status": "failed",
+                      "index": index, "targets": len(step_rows),
                       "error": result.get("error", "")})
                 continue
 
@@ -707,11 +737,13 @@ async def run(project_id: int, *, threshold: int = 0,
             emit({"type": "character", "id": row["id"], "name": row["name"],
                   "step": step_id,
                   "status": entry["steps"][step_id]["status"],
+                  "index": index, "targets": len(step_rows),
                   "filled": outcome["filled"], "conflicts": outcome["conflicts"],
                   "dropped": outcome["dropped"], "noted": outcome["noted"],
                   "guessed": guessed_fields})
 
         report["steps"].append(summary)
+        emit({"type": "step_done", "summary": summary})
         if report["cancelled"]:
             break
 

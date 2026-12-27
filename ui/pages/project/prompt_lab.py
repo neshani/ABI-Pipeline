@@ -433,6 +433,7 @@ def _render_editor_tab(project, books) -> None:
             _render_lab_results()
 
 
+@ui.refreshable
 def _render_ab_tab(project, books) -> None:
     role_variants = pl.list_variants(_ab_role)
     with ui.card().classes('w-full border p-4 shadow-sm bg-white gap-3'):
@@ -462,6 +463,8 @@ def _set_ab_role(role: str) -> None:
     _ab_role = role
     variants = pl.list_variants(role)
     _ab_a, _ab_b = variants[0], variants[-1]
+    _ab_results.clear()
+    _render_ab_tab.refresh()
 
 
 def _set_ab(which: str, value: str) -> None:

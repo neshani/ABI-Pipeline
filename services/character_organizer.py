@@ -16,6 +16,49 @@ from services.character_manager import (
     clean_character_tag,
     clean_character_key,
 )
+from services.character_analysis import generic_token
+
+# Tags the prompt model falls back on when it does not know a name. They are
+# prompt artifacts, not characters: indexing one creates a phantom Character
+# that later resolves in every prompt that repeats the placeholder.
+_PLACEHOLDER_TAGS = {
+    "name", "character name", "name unknown", "unknown", "unnamed",
+    "character", "person", "subject", "placeholder", "narrator",
+}
+_PRONOUN_TAGS = {
+    "he", "him", "his", "himself", "she", "her", "hers", "herself",
+    "it", "its", "itself", "they", "them", "their", "theirs",
+    "we", "us", "our", "ours", "you", "your", "yours", "i", "me", "my",
+    "someone", "somebody", "anyone", "anybody", "everyone", "nobody",
+}
+_TAG_FILLER = {
+    "the", "a", "an", "of", "in", "on", "at", "to", "for", "with", "and",
+    "or", "this", "that", "these", "those", "one", "two", "three", "four",
+    "several", "some",
+}
+
+
+def is_junk_prompt_tag(tag: str) -> bool:
+    """True when a bracketed tag is a placeholder or a bare role, not a name.
+
+    Prompt Scan creates a Character from every bracket tag. A model slip like
+    ``[Name]`` or ``[the guard]`` then becomes a permanent entity with a made-up
+    profile. General-English role nouns (``guard``, ``woman``, ``soldier``) and
+    pronouns are rejected; a phrase containing any other word (``The Scotsman``,
+    ``Captain Ahab``) is kept.
+    """
+    low = clean_character_tag(tag or "").lower()
+    if not low or not re.search(r"[^\W\d_]", low):
+        return True
+    if low in _PLACEHOLDER_TAGS or low in _PRONOUN_TAGS:
+        return True
+    words = [re.sub(r"'s$", "", token)
+             for token in re.findall(r"[a-z']+", low) if token]
+    content = [word for word in words if word not in _TAG_FILLER]
+    if not content:
+        return True
+    return all(word in _PLACEHOLDER_TAGS or generic_token(word)
+               for word in content)
 
 MALE_HONORIFICS = {"mr", "sir", "gentleman", "father", "uncle", "brother", "lord", "lieutenant", "captain"}
 FEMALE_HONORIFICS = {"mrs", "ms", "miss", "lady", "mother", "aunt", "sister", "madam", "madame"}
@@ -162,7 +205,7 @@ def extract_characters_from_prompts(project_id: int) -> Set[str]:
                         prompt_text = row.get("prompt", "")
                         for match in bracket_regex.findall(prompt_text):
                             clean_tag = clean_character_tag(match)
-                            if clean_tag:
+                            if clean_tag and not is_junk_prompt_tag(clean_tag):
                                 discovered_tags.add(clean_tag)
                                 if clean_tag not in tag_to_books:
                                     tag_to_books[clean_tag] = set()

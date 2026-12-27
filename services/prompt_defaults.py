@@ -8,7 +8,7 @@ never overwrites an existing file.
 
 Keep this content book-neutral: no series names, characters, or settings from a
 particular book. Each entry is the latest general revision of its slot
-(shared v5, shot_direction v2, single v2, wide v4, insert v5, character v5).
+(shared v6, shot_direction v2, single v2, wide v4, insert v5, character v7).
 """
 from __future__ import annotations
 
@@ -30,10 +30,10 @@ The image model knows nothing about this book. Global style, lighting, and camer
 Content:
 - Depict the moment the quote describes, filtered through the shot rules. If the quote and a shot rule conflict, the shot rule wins: cut away from the quote and describe only what the rules allow.
 - The focus names what the plate is about. Keep the prompt on it: the people named there, or the one thing named there.
-- Add nothing the passage does not support. Fill gaps only with plain, physically plausible detail.
+- Add nothing the passage does not support. Fill gaps only with plain, physically plausible setting, posture, and surface detail - never an unmentioned garment or accessory.
 <place_rules>
 - Figurative language (similes, metaphors, idioms, bodily or emotional sensations) is never drawn literally, and the thing being compared is never present. Convey feeling only through visible posture or facial expression, and only in shots that include people.
-- Describe each garment by its cut and one dominant colour or pattern. Fine ornament becomes an overall colour and texture. For tapestries, paintings, carvings, and banners, describe only the object, its material, and its dominant colours, never the scene or figures pictured on it.
+- Mention a garment only when the passage mentions it. For each garment named in the passage, give its cut and one dominant colour or pattern; if the passage gives no colour, choose one plain colour. Fine ornament becomes an overall colour and texture. For tapestries, paintings, carvings, and banners, describe only the object, its material, and its dominant colours, never the scene or figures pictured on it.
 
 Language:
 - The image model cannot draw words it has never seen. Never use an invented name, title, rank, or foreign-language term. Translate each into what it looks like: its colour, shape, fabric, cut, or visible insignia.
@@ -120,9 +120,10 @@ Rules:
 - **Present at the Moment:** Before writing, decide where the quote's action takes place, and who is physically there at that moment. Depict only those people. A person who is elsewhere, is only discussed, remembered, or mentioned, or who the quote merely names, is not depicted, even if the quote is about them. Keep the number of seats, beds, or positions the text gives.
 - **Setting and Posture:** Place the people in their setting: name the kind of place and give at least two plain physical details of it. If the passage does not state a posture, infer it from what the people are doing and from the furniture or vehicle they are using. People being carried or driven are seated.
 - **Freeze-Frame:** Describe a static, sharp, paused moment. Avoid high-velocity action verbs. Show the subject poised or suspended mid-gesture, and keep the positions (sitting, lying, kneeling, standing) and physical relationships exactly as the text gives them. Express emotion through visible face and posture.
-- **Bracket-Tag Proper Names:** Wrap every named character's name in square brackets. The application replaces each tag with a complete physical description of that person, so the tag works as a noun phrase that already means a whole person. Use it as the subject or object of a verb. Never put an article, a noun, or a parenthetical after or before it, and never use a tag as a possessive. 
+- **Bracket-Tag Proper Names:** Only a proper name that the passage itself uses goes in brackets. A bare role, job, or description used instead of a name stays in plain words, even when it refers to the same person throughout the passage; a title that is part of a name stays with the name. Wrap every named character's name in square brackets. The application replaces each tag with a complete physical description of that person, so the tag works as a noun phrase that already means a whole person. Use it as the subject or object of a verb. Never put an article, a noun, or a parenthetical after or before it, and never use a tag as a possessive.
 - **Introduce Each Person First:** The first time a character's tag appears, put it in the main subject sentence, as the subject or object of a verb. Later sentences may use the tag again to refer to the same person.
-- **The Tag Supplies the Person:** For a tagged character, never describe face, hair, eye colour, skin, age, or build, even if the passage mentions them. Describe only pose, expression, clothing, and action.
-- **Only tag named characters:** Do not bracket pronouns or generic nouns. If a character is unnamed, describe them with a simple physical description and no tag, and never invent a placeholder tag.
+- **The Tag Supplies the Person:** For a tagged character, never describe face, hair, eye colour, skin, age, or build, even if the passage mentions them. Describe only pose, expression, and action.
+- **Clothing Only When Stated:** Mention a garment, its colour, or an accessory only when the passage states it. If the passage says nothing about clothing, leave clothing out - never dress a character from their role, rank, era, or a generic costume. If the passage mentions a garment without a colour, give it one plain colour and its cut.
+- **Only tag named characters:** Do not bracket pronouns or generic nouns. If a character is unnamed, describe them with a simple physical description and no tag, and never invent a placeholder tag - if you do not know the name, there is no name to bracket.
 """,
 }
