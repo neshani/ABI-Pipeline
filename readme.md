@@ -1,521 +1,235 @@
 # ABI-Pipeline
 
-ABI-Pipeline (Audiobooks Illuminated Pipeline) is a local, semi-automated book illustrator designed for audiobooks and text/EPUB files. It acts as an orchestrator that takes a book as an input and outputs thousands of highly organized, sequentially rendered images aligned with the narrative's progression.
-
-## Table of Contents
-
-<details>
-<summary>Click to expand Table of Contents</summary>
-
-- [Core Purpose](#core-purpose)
-  - [Video Walkthrough](#video-walkthrough)
-  - [Optional Player Integration](#optional-player-integration)
-- [Prerequisites & Requirements](#prerequisites--requirements)
-- [Installation & Setup](#installation--setup)
-- [Environmental Footprint & Clean Uninstallation](#environmental-footprint--clean-uninstallation)
-  - [Alternative Environments (Conda / Custom Virtual Environments)](#alternative-environments-conda--custom-virtual-environments)
-- [Initial Configuration](#initial-configuration)
-- [Project Creation](#project-creation)
-- [Audiobook Transcription](#audiobook-transcription)
-  - [Monitoring Progress](#monitoring-progress)
-- [Transcript Approval and Formatting](#transcript-approval-and-formatting)
-  - [Audiobook Transcripts](#audiobook-transcripts)
-  - [EPUB & Text Imports](#epub--text-imports)
-- [Prompt Generation Configuration](#prompt-generation-configuration)
-  - [The Decoupled Prompt Philosophy (Content vs. Style)](#the-decoupled-prompt-philosophy-content-vs-style)
-  - [The Prompt Playground & Template Tuning](#the-prompt-playground--template-tuning)
-  - [Running Batch Generation](#running-batch-generation)
-- [Preparing for Image Generation](#preparing-for-image-generation)
-- [ComfyUI Workflow Integration](#comfyui-workflow-integration)
-- [The LoRA Contact Sheet Tool](#the-lora-contact-sheet-tool)
-- [The Style Playground](#the-style-playground)
-  - [1. Playground Controls](#1-playground-controls)
-  - [2. Style & Workflow Definition](#2-style--workflow-definition)
-  - [3. Engine & Workflow Settings (Overrides)](#3-engine--workflow-settings-overrides)
-  - [4. AI Toolkit](#4-ai-toolkit)
-  - [5. Image Preview Cards](#5-image-preview-cards)
-- [Batch Image Generation](#batch-image-generation)
-- [Proofreading, Approvals, and Selective Regeneration](#proofreading-approvals-and-selective-regeneration)
-  - [The Workspace Grid](#the-workspace-grid)
-  - [Selective Regeneration](#selective-regeneration)
-- [Packaging Assets (The OIS Packager)](#packaging-assets-the-ois-packager)
-  - [Step 1: Global Pack Configuration](#step-1-global-pack-configuration)
-  - [Step 2: Pre-Flight Integrity Check](#step-2-pre-flight-integrity-check)
-  - [Step 3: Volume Customization & Experience Variants](#step-3-volume-customization--experience-variants)
-  - [Step 4: Compiling and Outputting](#step-4-compiling-and-outputting)
-- [Playing Your Illuminated Audiobooks](#playing-your-illuminated-audiobooks)
-  - [Setup Tips](#setup-tips)
-
-</details>
-
-## Core Purpose
-
-The primary purpose of ABI-Pipeline is to automate the complex process of illustrating a book at scale. By coordinating local transcription, language models, and image generation interfaces, it systematically processes a text or audio source file to produce a comprehensive visual narrative.
-
-The pipeline manages three main output assets:
-* **Sequential Images:** Thousands of rendered PNG files, organized by chapter and scene, representing every distinct visual moment in the book.
-* **Baked-in Metadata:** Individual target quotes and subtitle text embedded directly into the metadata chunk of each corresponding PNG image.
-* **Timing and Text Alignment:** A structured map pairing every image and quote with its corresponding chapter, scene, or precise time stamp.
-
-Because these assets are exported to clean, standard directories on your local drive, you have complete ownership of the output. You can use the generated files to construct illustrated EPUBs, build video slideshows, or integrate visual narratives into any custom media player.
-
-### Video Walkthrough
-
-[![Watch the tutorial](https://img.youtube.com/vi/YebKRFvwqj8/0.jpg)](https://www.youtube.com/watch?v=YebKRFvwqj8)
-
-*A 6-minute guide demonstrating the entire end-to-end workflow from raw audiobook files to a fully completed illumination pack.*
-
-### Optional Player Integration
-For users who wish to experience their illustrated books with synchronized audio, text, and graphics, ABI-Pipeline includes an optional packaging tool (the OIS Packager). This tool bundles the images and timing maps into a single file format optimized for the free **Audiobooks Illuminated** player ecosystem:
-* **Desktop Player (Windows):** Available at [audiobooksilluminated.com](https://audiobooksilluminated.com).
-* **Mobile Player (Android):** Available on the [Google Play Store](https://play.google.com/store/apps/details?id=com.audiobooksilluminated).
-
-<br>
-<img src="docs/screenshots/platforms.jpg" alt="Audiobooks Illuminated Mobile and Desktop Players" width="650">
-<br>
-
----
-
-## Prerequisites & Requirements
-
-ABI-Pipeline acts as an orchestrator. It does not need to run on the same physical machine as the heavy AI model hosts, allowing you to distribute workload across your local network if necessary.
-
-### Software & Host Requirements
-* **Operating System:** Windows (native `.bat` files provided) or Linux (shell scripts provided).
-* **Python Version:** Python 3.10.
-* **LLM Host (Local or Remote):** A running instance of Ollama, LM Studio, or any OpenAI-compatible API provider to handle text analysis and prompt generation.
-* **Image Generator (Local or Remote):** A running ComfyUI instance accessible via its API port (default: 8188).
-* **Transcription (Optional):** Use the built-in **Parakeet ONNX** engine, or the standalone **ABI-Subtitles** app for the fastest DirectML transcription (download from [audiobooksilluminated.com/downloads](https://audiobooksilluminated.com/downloads/)).
-
-### Hardware Considerations
-* **Fully Local Run:** If running the pipeline interface, the transcription model, the LLM host, and ComfyUI all on a single machine, a high-VRAM NVIDIA GPU is recommended. The fully local, single-machine workflow has been primarily developed and tested on an NVIDIA RTX 3090 (24GB VRAM).
-* **Distributed Run:** If ComfyUI or your LLM host runs on a separate machine on your network, the local system running the pipeline interface requires minimal resources.
-
----
-
-## Installation & Setup
-
-1. **Clone the Repository:**
-   ```bash
-   git clone https://github.com/neshani/ABI-Pipeline
-   cd ABI-Pipeline
-   ```
+<p align="center">
+  <img src="docs/screenshots/hero.png" alt="An illustration of a woman in a blue cloak and a white-haired man in a patched cloak bowing to each other on a wooden bridge, with a line of narration along the bottom" width="780">
+</p>
 
-2. **Run the Environment Installer:**
-   * **Windows:** Double-click `setup.bat` or run it from your terminal:
-     ```cmd
-     setup.bat
-     ```
-   * **Linux/macOS:** Run the shell setup script:
-     ```bash
-     chmod +x setup.sh
-     ./setup.sh
-     ```
-   The installer asks for confirmation before creating or updating the `.venv`
-   folder (showing its full path and estimated size), and offers to launch the
-   app when it finishes.
+ABI-Pipeline (Audiobooks Illuminated Pipeline) is a local tool for illustrating books. It takes an audiobook, an EPUB, or a plain-text file and produces an ordered set of illustrations: one image for each passage of the story, matched to the text and, for audiobooks, timed to the narration.
 
-3. **Launch the Application:**
-   * **Windows:** Run `start.bat` to launch the NiceGUI interface.
-   * **Linux/macOS:** Run `start.sh`.
+I built it to illustrate the books in my own audiobook library, and I am sharing it in case it is useful for yours. It does not generate text or images on its own. It works with tools you already run: a local or remote LLM host, ComfyUI, and, for audiobooks, a transcription engine. What it adds is the glue between them: splitting the book into shots, keeping art style and characters consistent from scene to scene, rendering the images in order, and packaging the result for playback.
 
-Once launched, open your web browser and navigate to `http://127.0.0.1:8910` to access the pipeline interface. The port is printed in the console window at startup, and can be changed under **Settings → Web Interface** if something else on your machine already occupies 8910 — restart the app to apply it.
+<p align="center">
+  <img src="docs/screenshots/gallery-comic.png" alt="A comic-style illustration of a crowned, one-eyed orange cat looming over a sleeping woman, with the line: She sniffed at the corpse." width="270">
+  <img src="docs/screenshots/gallery-noir.png" alt="A mid-century painted illustration of a woman in a fur coat against a city skyline, with the line: She looked beautiful and serene in her mink coat." width="270">
+  <img src="docs/screenshots/gallery-survivalist.png" alt="A sepia ink illustration of a girl and a man inside a hide-and-thatch hut, captioned with the paragraph describing what is inside the hut." width="270">
+</p>
 
----
+*One illustration from each of four different books, including the one at the top. All four came out of the same pipeline, each in whatever style the book was set up with.*
 
-## Environmental Footprint & Clean Uninstallation
+> **Video walkthrough**: a new tutorial is being recorded. Until it is ready, the earlier 6-minute overview is at https://www.youtube.com/watch?v=YebKRFvwqj8.
 
-By design, ABI-Pipeline keeps your system pristine and localized:
+## What ABI-Pipeline does
 
-* **Automatic Isolation:** The setup scripts automatically create a Python virtual environment (`.venv`) entirely inside the `ABI-Pipeline` project directory and install all requirements there. No packages are installed globally on your machine.
-* **Easy Uninstallation:** Because all files, cache databases, configurations, and environment dependencies reside exclusively inside the project directory, uninstalling the pipeline is as simple as deleting the `ABI-Pipeline` folder. There are no registry keys, global configs, or orphan system files left behind.
+Every book goes through the same sequence of steps.
 
-### Alternative Environments (Conda / Custom Virtual Environments)
-If you prefer to manage Python dependencies yourself using Conda or another custom virtual environment manager, you can easily bypass the helper scripts:
-1. Activate your custom environment manually.
-2. Install the dependencies using pip: `pip install -r requirements.txt`.
-3. Launch the application directly from your terminal:
-   ```bash
-   python main.py
-   ```
-*Note: Do not use the provided `start.bat` or `start.sh` scripts if you are running a custom environment, as those scripts are specifically hardcoded to look for the default internal `.venv` directory.*
+1. **Transcribe.** Audiobooks are transcribed to text and aligned against the audio, so each chapter, quote and image can be placed at its point in the recording. EPUB and text imports skip this step; you review and clean up the text instead.
 
----
+2. **Generate prompts.** The text is divided into chapters and then into shots, each one a scene-sized passage. An LLM reads each shot and writes two things: the line of narration it illustrates (the target quote), and a description of what should be depicted (who is present, what they are doing, and where they are). It is asked for content only, with no art style.
 
-## Initial Configuration
+3. **Generate images.** For each shot, the scene description is combined with the project's art style and the visual description of every character in the scene at that point in the story. The result is sent to ComfyUI. Because the style is applied at render time, a project's whole look can be changed without regenerating prompts. Because characters are described from a timeline, their appearance stays consistent from scene to scene and can change over the book as their clothing, injuries or age do. Images are rendered in order and can be reviewed, deleted, or given a new prompt one at a time.
 
-On first launch, the pipeline will display a setup wizard. This interface walks you through configuring the external AI engines and importing starter workflows.
+4. **Package.** The optional OIS Packager bundles the images, timing and metadata into an illumination pack in the [Open Illuminations Standard](https://github.com/neshani/open-illuminations-standard) format, which the Audiobooks Illuminated players for [desktop](https://audiobooksilluminated.com) and [Android](https://play.google.com/store/apps/details?id=com.audiobooksilluminated) open directly. For audiobooks, each image is timed to the quote it illustrates, so the picture changes as the narration reaches it, and the player animates the stills with a slow pan and zoom (a Ken Burns effect).
 
-<br>
-<img src="docs/screenshots/onboarding.png" alt="ABI-Pipeline Setup Wizard" width="600">
-<br>
+## Core concepts
 
-The wizard guides you through the following configurations:
-1. **Transcription Engine (Optional):** Select your preferred transcription engine. Note that if you choose to install the local transcription backend, you must restart the application once setup completes before transcription tasks can run.
-2. **LLM Configuration:** Specify the host port URL for your local or remote LLM (such as Ollama or LM Studio).
-3. **ComfyUI Integration:** Set the path to your ComfyUI base directory along with the ComfyUI API host URL.
-4. **Starter Workflows:** Choose from pre-packaged workflows (SDXL Base, SDXL + LoRA, Z-Image Turbo, Z-Image Turbo + LoRA, Anima + LoRA, and MOSS-Image + 2 LoRAs) to unpack into your local `./workflows/` folder. Starter workflows reference the model and LoRA filenames they were built with; if your installed filenames differ, select yours in **Style & Workflows → Engine & Workflow Settings (Overrides)** or edit the workflow JSON.
+A few ideas explain most of how the pipeline behaves. After these, the rest of the README is setup and the order of operations.
 
----
+### 1. It orchestrates, it doesn't generate
 
-## Project Creation
+ABI-Pipeline has no image model and no language model of its own. The work is done by tools you choose and run: an OpenAI-compatible LLM host, a ComfyUI instance with a workflow of your own, and, for audiobooks, a transcription engine. (The one thing the app can install locally is an optional transcription engine.)
 
-To illustrate a book, start by creating a project. Click the **Add Project** button to open the import configuration menu.
+The pipeline is the glue between those tools and the book. It handles the parts none of them does on its own: dividing the text into shots, assembling prompts that stay consistent across a long novel, resolving characters at the right point in the story, rendering images in order, and packaging the result. Since the engines are separate processes, they can run on other machines on your network while the pipeline itself needs very little.
 
-<br>
-<img src="docs/screenshots/import.png" alt="Import New Project" width="600">
-<br>
+### 2. Shots are the unit of the book
 
-The pipeline supports three distinct import structures:
-* **Audiobook Folder:** Select a directory where each audiobook is contained within its own subfolder. The pipeline automatically scans the directory, maps out the subfolders as separate volumes, and attempts to find local cover art.
-* **EPUB Novels:** Point the importer to a folder containing EPUB files. Multiple books can reside in the same import folder.
-* **Text Transcripts:** Import plain text files. The importer divides the narrative into chapters based on the `==CHAPTER==` separator tag.
+Every book is divided into chapters, and each chapter is divided into **shots**. One shot is one illustration, usually one scene-sized passage of text. Every stage, file and screen in the pipeline uses the same address for a point in the book: `(chapter, shot)`.
 
----
+A shot holds the passage it came from (its **quote**), a description of what should be drawn, and, once rendered, the image itself. In the workspace viewer you can step through the finished book one shot at a time, approve or delete an image, edit a prompt that missed the mark, and rerender just that shot.
 
-## Audiobook Transcription
+<p align="center">
+  <img src="docs/screenshots/shot-review.png" alt="The shot review viewer: an illustration on the left, and on the right the chapter and scene, shot type, scene characters, target narration quote and tagged visual prompt" width="780">
+</p>
 
-For audiobook projects, the first phase of the pipeline is translating audio files into plain text transcripts.
+*One shot in the review viewer: the illustration, the chapter and scene it belongs to, the characters in the scene, the narration quote, and the tagged prompt that produced it.*
 
-<br>
-<img src="docs/screenshots/transcribing.png" alt="Project Workspace Dashboard - Transcription Phase" width="600">
-<br>
+### 3. Prompts are compiled, not written
 
-1. Select your project from the main portal to enter the workspace.
-2. Verify that your STT config is active (e.g., Parakeet ONNX on GPU/CUDA).
-3. Click **Start Transcription** to begin background processing. 
+The language model never writes the prompt that goes to the image generator. It writes only the *scene* (who is doing what, and where) and names characters inside that text as bracketed tags, like `[Moiraine]`. Everything else is filled in at render time from where the shot sits in the book:
 
-### Monitoring Progress
-Because processing high-volume text and audio takes time, the pipeline runs tasks in the background. The current step progress is displayed in real-time directly inside your browser's tab title, allowing you to monitor active runs while working in other tabs.
+- the project's **style**: a prefix and an optional suffix, written once and applied to every shot (plus a separate negative prompt);
+- each **character's** description, resolved for that exact position in the story.
 
-<br>
-<img src="docs/screenshots/tab.png" alt="Browser Tab Progress Indicator" width="350">
-<br>
+Because scene and style never mix, you can change a project's art style from ink-wash to oil painting and every shot changes with it, without regenerating a single prompt.
 
----
+<p align="center">
+  <img src="docs/diagrams/compiled-prompt.svg" alt="How a shot's prompt is compiled: a blue style prefix, two green character profiles and an amber scene prompt with bracketed tags combine into the single positive prompt sent to ComfyUI" width="860">
+</p>
 
-## Transcript Approval and Formatting
+*The prompt for the shot above, from parts to prompt. Blue text comes from the style, green from the characters at this point in the story, and amber from the LLM's scene prompt. A character's description is inserted once per prompt; later mentions of the same character keep just the name. A suffix is optional, and this style has none.*
 
-Before you can generate prompts, you must approve the imported or transcribed text for each book. This serves as a quality-control step to ensure your narrative content is clean and structured.
+### 4. Characters are profiles with a timeline
 
-<br>
-<img src="docs/screenshots/approveTranscripts.png" alt="Phase 2 Review Warning" width="600">
-<br>
+A character needs to look like the same person in every shot. Each character has a visual profile: sex, age, species, hair, eyes, build, face, distinguishing marks, attire, carried items. None of it is assumed to stay the same, because a character changes clothes, ages, or gets injured. A profile is therefore not one snapshot; each trait has a base value plus change points along `(book, chapter, shot)`. When a prompt tags `[Moiraine]`, the renderer resolves what she looks like *at that shot* and compiles only that.
 
-### Audiobook Transcripts
-Transcriptions generated directly from audio files generally align well and do not require heavy editing. For these projects, you can safely use the **Approve All** button to unlock prompt generation for all volumes in the batch.
+Building profiles by hand for a large cast takes time, so the Characters tab can look a character up for you, from a reference file, a wiki, the web, or the book text itself, and offers what it finds for you to pick from. Nothing is saved until you confirm it, and a lookup never silently overwrites a value you chose.
 
-### EPUB & Text Imports
-When importing text directly from publisher files, the raw text often contains front matter, licensing information, tables of contents, or index lists that will waste rendering resources. 
+<p align="center">
+  <img src="docs/screenshots/clothing-finder.png" alt="The Find Clothing dialog for Moiraine at chapter 3, shot 9, listing candidate clothing descriptions found in nearby text, with a Store attire button" width="600">
+</p>
 
-<br>
-<img src="docs/screenshots/epubTranscript.png" alt="Transcript Review and Formatting Interface" width="600">
-<br>
+*Find Clothing for one character at a chosen position in the book. Attire belongs to the position rather than the profile, so the look you keep is stored as a change point at that spot and holds until the next change. The same base-plus-change-points idea applies to every trait.*
 
-Use the built-in text editor to review and edit each transcript:
-1. Open the target volume in the workspace.
-2. Delete publisher boilerplate, preambles, and table of contents.
-3. Verify that your chapter divisions are clean.
-4. Click **Save Changes** and then **Approve Transcript** to unlock the prompt generation phase.
+### 5. Files on disk are the record
 
----
+Everything a project produces lives in an ordinary folder under `output/<project>/`, not inside the app. Illustrations are PNGs named by chapter and shot; the quotes, prompts and timing for each book sit beside them in `prompts.csv`; the cast is written out to `characters.json` in the project folder.
 
-## Prompt Generation Configuration
+Rendering resumes by looking at which images already exist: delete an image and rerun, and only that shot is rendered again. The finished book is not locked inside the pipeline's database. The output folder can be backed up, inspected, or used in other tools.
 
-Prompt generation analyzes the narrative chunks of your approved transcripts and instructs your LLM to extract key quotes and compile detailed visual prompts.
+## Requirements
 
-### The Decoupled Prompt Philosophy (Content vs. Style)
-A core architectural feature of ABI-Pipeline is the absolute separation of **scene content** from **artistic style**:
+- **Operating system:** Windows or Linux. Setup scripts are included for both. On other systems you can run it in your own Python environment.
+- **Python:** 3.10 or newer.
+- **LLM host:** any OpenAI-compatible API server, local or remote (Ollama, LM Studio, llama-server and similar).
+- **ComfyUI:** a running instance reachable on its API port (default 8188), local or remote.
+- **Transcription (audiobooks only):** optional. Either the separate [ABI-Subtitles](https://audiobooksilluminated.com/downloads/) app, or the built-in Parakeet ONNX / Faster-Whisper engines. EPUB and text projects need none of this.
+- **Hardware:** a GPU helps if the engines run on the same machine. A fully local setup (pipeline, transcription, LLM and ComfyUI on one PC) is developed and tested on an NVIDIA RTX 3090 with 24 GB of VRAM. If the LLM and ComfyUI run on other machines, the pipeline itself needs very little.
 
-* **The LLM's Job (Content Only):** The LLM template is strictly instructed to generate descriptive scene details (e.g., characters, poses, actions, physical settings, and objects). It must avoid generating any stylistic, lighting, or medium-related keywords (such as "digital art," "photorealistic," "oil painting," or "volumetric lighting").
-* **The Pipeline's Job (Global Styling):** The artistic medium and visual aesthetic are managed globally in the subsequent rendering phase using a global **Style** which includes things like **Prompt Prefix** and **Prompt Suffix**.
+## Install and run
 
-This decoupled design is highly efficient. Because the prompts stored in your `prompts.csv` files contain only raw scene data, you can completely change the art style of a multi-book project (e.g., switching from watercolor sketch to high-detail oil painting) instantly without wasting hours regenerating prompts from your LLM.
+Clone the repository:
 
-### The Prompt Playground & Template Tuning
-Different genres and books may require distinct instruction setups to extract clear, style-free scene descriptions. Before running a batch prompt generation, navigate to the **Prompt-Gen Playground** tab to test and tune your parameters.
+```bash
+git clone https://github.com/neshani/ABI-Pipeline
+cd ABI-Pipeline
+```
 
-<br>
-<img src="docs/screenshots/promptPlayground.png" alt="Prompt-Gen Playground Interface" width="600">
-<br>
+Run the setup script for your system:
 
-* **Local LLM Performance:** For optimal local generation speeds, fast models like Gemma 4 (4B or 12B) are recommended. If your local LLM is taking more than a second or two per prompt, ensure that "thinking" or "reasoning" modes are turned off in your LLM host settings.
-* **Enterprise LLM Assistance:** If you need assistance tuning your system prompt template to ensure it strictly isolates content from style, the playground provides quick tools to coordinate with enterprise APIs like Claude or ChatGPT.
-  * **Copy Primer:** Copies detailed prompt construction instructions, your raw text chunks, and the target output schema to send to an external model.
-  * **Copy Full:** Copies your current transcript chunks, extracted quotes, and active prompt structure.
-  * **Copy Condensed:** Copies only the output quotes and LLM prompts for rapid iteration.
-* **Saving Templates:** Once your prompt instructions reliably extract vivid, style-free scene descriptions, give your custom template a name and save it.
+```cmd
+setup.bat
+```
 
-### Running Batch Generation
-With your template finalized, return to the main Dashboard to run the process on your project.
+```bash
+chmod +x setup.sh
+./setup.sh
+```
 
-1. Select your newly saved template.
-2. Set the **Scene Chunk Size (Words per Image)**. This defines how much text is analyzed for each visual scene. A lower word count results in a higher density of generated images across the book (e.g., 350 words per scene is standard).
-3. Click **Generate Prompts** to start the local generation run.
+The setup script creates a Python virtual environment in `.venv` inside the project folder and installs the requirements there. It asks for confirmation first and shows the location and approximate size (under 400 MB). When it finishes it offers to launch the app. On later runs, start it with `start.bat` on Windows or `start.sh` on Linux.
 
-As the LLM processes your volumes, scrolling down the Dashboard will display a live feed of successfully generated quotes and visual prompts.
+Open http://127.0.0.1:8910 in a browser. The port is printed in the console at startup. To change it, go to **Settings → Web Interface** and restart the app.
 
-<br>
-<img src="docs/screenshots/promptGen.png" alt="Live Prompt Generation Feed" width="600">
-<br>
+**Custom environments.** If you manage Python environments yourself (conda, for example), skip the setup scripts: activate your environment, run `pip install -r requirements.txt`, and start with `python main.py`. The start scripts are tied to the local `.venv` folder.
 
-All active progress, quotes, and prompt parameters are persistently populated in real-time directly inside each book's local master record at `./output/<project name>/<book name>/prompts.csv`.
+**Uninstalling.** Everything ABI-Pipeline creates (`.venv`, the database, output folders, downloaded model weights, workflows and styles) stays inside the project folder. Deleting the folder removes it, and no packages are installed globally.
 
----
+## First launch
 
-## Preparing for Image Generation
+The first time the app opens, a four-step setup wizard appears. It can be reopened later from the tools menu with **Rerun Setup Wizard**.
 
-Generating high-volume image sets is resource-intensive. Before transitioning from text processing to rendering, it is recommended to clear your system's VRAM.
+1. **Transcription.** Choose ABI-Subtitles (a separate GPU app, the fastest option), the built-in Parakeet ONNX or Faster-Whisper engine (with a GPU/CUDA or CPU target), or **Text Only** to skip transcription entirely. Built-in engines download their packages and model weights here. If you install one, restart the app before starting any transcription.
+2. **LLM host.** The wizard scans common local ports for Ollama, LM Studio or llama-server. Pick a detected host, or type the API URL and scan for models, then select the model you want to use.
+3. **ComfyUI.** Set the ComfyUI folder path (used by the launch button in the top bar) and its API URL. Choose any starter workflows to unpack into `./workflows/`: SDXL Base, SDXL + LoRA, Z-Image Turbo, Z-Image Turbo + LoRA, Anima + LoRA, and MOSS-Image + 2 LoRAs. Starter workflows reference the checkpoint and LoRA filenames they were built with. If your installed files have different names, point the workflow at yours under **Style & Workflows** or edit the JSON.
+4. **Summary.** Review the choices and complete setup.
 
-<br>
-<img src="docs/screenshots/freeVRAM.png" alt="GPU Telemetry and Free VRAM Utility" width="500">
-<br>
+<p align="center">
+  <img src="docs/screenshots/setup-wizard.png" alt="Step 1 of the ABI-Pipeline Setup Wizard: choose a transcription strategy, with ABI-Subtitles, Parakeet ONNX, Faster-Whisper and Text Only shown" width="620">
+</p>
 
-* **Free VRAM:** Click the **Free VRAM** button in the header. This dispatches an asynchronous command to unload model weights and clear cache from both your LLM host (such as Ollama or LM Studio) and ComfyUI, reclaiming vital system memory for image generation.
-* **Telemetry Monitoring:** Keep an eye on your GPU temperature, power draw, and VRAM utilization via the real-time telemetry widget in the topbar.
+*Step 1 of the four-step setup wizard.*
 
----
+## The workflow
 
-## ComfyUI Workflow Integration
+Everything for a book happens on its project Dashboard, which has four stages: Transcribe, Generate prompts, Character descriptions and Render images. Each tab also has a short guide that opens the first time you visit it and can be reopened from the Guide button; the steps below are the short version.
 
-While ABI-Pipeline comes with pre-packaged starter workflows, you will eventually want to use your own custom workflows.
+**Create a project.** From the project chooser, click **Add Project** and choose one of three import types:
 
-<br>
-<img src="docs/screenshots/comfyExport.png" alt="Exporting API JSON in ComfyUI" width="500">
-<br>
+- **Audiobook Folder:** one audiobook per subfolder. Subfolders become volumes and cover art is discovered automatically.
+- **EPUB Novels:** a folder containing EPUB files.
+- **Text Transcripts:** one or more `.txt` files, divided into chapters at `==CHAPTER==` markers.
 
-To integrate a custom ComfyUI workflow:
+<p align="center">
+  <img src="docs/screenshots/import.png" alt="The Import New Project dialog on the Audiobook Folder tab, with four detected volumes, each showing a cover found badge" width="600">
+</p>
+
+*Importing an audiobook folder: subfolders are found as volumes, with cover art matched automatically.*
+
+**1. Transcribe.** For audiobooks, pick the speech-to-text engine and device in Settings, then start transcription from the Dashboard. Progress is shown in the browser tab title. When it finishes, review the transcript in the book workspace. Audiobook transcripts usually need no editing and can be approved together with **Approve All** on the Dashboard. For EPUB and text imports, use the transcript editor to remove front matter and check the chapter divisions, then save and approve. If an audiobook transcript has spelling or punctuation errors, the **Source Text** tab can replace it with text from the matching EPUB while keeping the word timings.
+
+**2. Generate prompts.** Set the chunk size (words per shot) under **Options**, then run **Generate Prompts**. The shot planner assigns a shot type to each passage and the LLM writes the target quote and the style-ready visual prompt for every shot. A live feed shows quotes and prompts as they are produced. The prompt templates themselves can be edited and tested in the Prompt-Gen Playground before a run.
+
+**3. Character descriptions.** Once prompts exist, the bracketed character tags are collected automatically. The **Characters** tab is where the cast is cleaned up (duplicates and misspellings merged, nicknames attached as aliases) and where visual profiles are filled, either one character at a time or in bulk with **Fill Descriptions**. This step is recommended but not required: characters without a description still render, using a placeholder look.
+
+**4. Render images.** Pick a style set and workflow under **Style & Workflows**, then choose the style and start rendering from the Dashboard. The sidebar shows rendering speed and an estimated time remaining, with completed images listed below. **Free VRAM** in the top bar asks ComfyUI and the LLM host to release their loaded models and cache, which is worth doing after prompt generation. Character descriptions are resolved at render time, so after editing a profile, rerender the affected shots to see the change.
+
+<p align="center">
+  <img src="docs/screenshots/dashboard.png" alt="A project Dashboard showing the four numbered stages and the volumes table beneath them" width="860">
+</p>
+
+*A project Dashboard: the four stages at the top, with the books sidebar and the volumes table below.*
+
+**Review and fix shots.** Open a book from the sidebar to get its workspace: a grid of every shot with its render, quote and character tags. Clicking a card opens the review viewer, where you can approve or delete the image, change the shot type, ask for a **New Prompt**, check the surrounding narrative text, or edit the prompt directly. Approving is a tracking mark for your own review; rendering resumes by skipping images that already exist, so **Regen** only fills in missing or deleted shots.
+
+**Package and play.** The **OIS Packager** tab builds the finished pack once images are rendered. Set the shared metadata, image size and WebP quality, cover art injection and chapter-bound timing, then check the per-volume status grid; volumes with no rendered images are blocked. Per-book metadata and extra variants (Desktop landscape, Static with no animation) can be configured before clicking **Build Illumination Packs**, which writes a `.zip` beside each audiobook. The pack is in the [Open Illuminations Standard](https://github.com/neshani/open-illuminations-standard) format and opens directly in the Audiobooks Illuminated player for [desktop](https://audiobooksilluminated.com) or [Android](https://play.google.com/store/apps/details?id=com.audiobooksilluminated).
+
+<p align="center">
+  <img src="docs/screenshots/player.png" alt="The Audiobooks Illuminated desktop player showing an illustration of two people inside a hut, with the book title, chapter, narration subtitles and playback controls over it" width="760">
+</p>
+
+*The desktop player with a packaged book open.*
+
+<p align="center">
+  <img src="docs/screenshots/packager.png" alt="The OIS Packager showing global metadata fields, asset downscaling options and a project volumes telemetry panel with a book's metadata overrides" width="620">
+</p>
+
+*The OIS Packager: shared metadata and asset options at the top, per-volume status and overrides below.*
+
+## Bring your own workflow
+
+The starter workflows are examples. Any ComfyUI workflow exported as API JSON can be used instead:
+
 1. Open your workflow in ComfyUI.
-2. Locate your text conditioning nodes. Replace your literal positive prompt text with the exact placeholder `<prompt>`, and your negative prompt text with `<negprompt>`.
-3. Open ComfyUI settings, ensure **Developer Mode** is enabled, and navigate to **File -> Export (API)**.
-4. Save the generated `.json` file directly inside your local `./workflows/` folder. The pipeline will automatically scan and detect this file.
+2. In the positive prompt node, replace the prompt text with exactly `<prompt>`. In the negative prompt node, use `<negprompt>`.
+3. In ComfyUI settings, enable **Developer Mode**, then choose **File → Export (API)**.
+4. Save the `.json` file into the `./workflows/` folder in ABI-Pipeline.
 
----
+<p align="center">
+  <img src="docs/screenshots/comfyExport.png" alt="ComfyUI's File menu with Export (API) highlighted in two numbered steps" width="420">
+</p>
 
-## The LoRA Contact Sheet Tool
+The workflow appears in the picker under **Style & Workflows**. Values found in its nodes (image size, sampler settings, checkpoint, LoRAs) become editable overrides per style or shot type without touching the JSON. The disk buttons in that panel save a value back to the workflow file if you want to make an override the new default.
 
-Before committing to a specific style, you can test and catalog various LoRA models to understand their trigger words and aesthetic behavior. This tool is accessible under the topbar's tools menu.
+## Additional Features
 
-1. Define the target LoRAs you wish to test using the following format:
-   ```text
-   <relative path>|<trigger words or "." for none>|<strength>
-   ```
-   *Example input configuration:*
-   ```text
-   SDXL\Hyperdetailed_Illustration.safetensors|ArsMJStyle, HyperDetailed Illustration|0.9
-   SDXL\Lucid_Verdant_Dream.safetensors|Lucid Verdant Dream|0.5
-   SDXL\MoviePoster03-02_CE_SDXL_128OT.safetensors|mvpstrCE style, movie poster|1.0
-   SDXL\Neo-Nihonga_Pop_Surrealism.safetensors|Neo-Nihonga Pop Surrealism|0.7
-   ```
-2. Click **Generate Contact Sheet**. The tool will automatically render a grid of 20 benchmark images across a diverse set of prompts, embedding coordinate labels on the final composite sheet.
+A few supporting tools in the app are worth knowing about, even though none are required for a full run.
 
-<br>
-<img src="docs/screenshots/contactSheet.png" alt="LoRA Contact Sheet Generator Library" width="600">
-<br>
+- **GPU monitor and Free VRAM.** With an NVIDIA GPU, the top bar shows live utilisation, VRAM use, temperature and power draw (hover it for the full readout), and the **Free VRAM** button asks ComfyUI and the LLM host to unload their models and cache. When their paths are configured, the top bar also offers launch buttons for ComfyUI, the LLM host and ABI-Subtitles.
 
-*Note: Once generated, these tested LoRAs, trigger words, and target strengths are automatically cached and made available in the style overrides panel.*
+  <img src="docs/screenshots/gpu-monitor.png" alt="The GPU telemetry popover showing core load, VRAM allocated, temperature and power draw for an NVIDIA GeForce RTX 3090" width="340">
 
----
+  *The GPU telemetry readout in the top bar.*
 
-## The Style Playground
+- **Character lookup and Find Clothing.** For one character, **Find Description** searches the web, a wiki, the book text, or makes a best guess from what is known; the bulk **Fill Descriptions** dialog can also use a reference file. Findings collect in a list to tick and apply; nothing is written until you confirm. **Find Clothing** reads the scene text around a chosen shot, offers the outfits it finds, and saves the ones you tick as an attire change point on the timeline.
+- **Narrative Context and prompt edits.** In the review viewer, the **Narrative Context** panel expands to show the transcript around the shot, with buttons to load 1,000 characters before or after, so a prompt can be checked against the passage it came from. The workspace's prompt editor edits quotes and visual prompts beside the image, with find and replace across the book.
+- **LoRA contact sheets and the Visual LoRA Chooser.** From the tools menu, give the contact sheet tool a list of LoRA files with trigger words and strengths (`path | trigger words | strength`). It renders a set of benchmark prompts with each LoRA on a chosen workflow and stitches the results into labelled contact sheets. Benchmarked LoRAs then appear in the Visual LoRA Chooser with preview thumbnails, trigger words and strengths, so a LoRA can be picked without remembering its settings, and its trigger words added to the prompt prefix.
 
-The Style Playground is a comprehensive layout where you configure, test, and save style presets before running batch rendering operations.
+  <img src="docs/screenshots/lora-chooser.png" alt="The Visual LoRA Chooser listing benchmarked LoRA files beside a preview grid of sample renders and its trigger words" width="560">
 
-The interface is divided into five functional areas:
+  *The Visual LoRA Chooser: pick a benchmarked LoRA to preview its renders and reuse its trigger words and strength.*
 
-### 1. Playground Controls
+- **Workflow overrides and style sets.** A style set is the shared look for a book: a prompt prefix, suffix and negative prompt for Character shots, plus optional overrides for Wide, Insert and Single shots. It is bound to a ComfyUI workflow and can override values discovered in that workflow (size, sampler, checkpoint, LoRAs) without editing the JSON.
 
-<br>
-<img src="docs/screenshots/styleControls.png" alt="Style Playground Controls" width="450">
-<br>
+  <img src="docs/screenshots/workflow-overrides.png" alt="The Engine and Workflow Settings panel showing auto-discovered workflow overrides for the Wide shot type, including a resolution selector and a LoRA node with file and strength" width="480">
 
-Use this card to run targeted aesthetic test renders. You can select your target volume, randomly pull scene prompts using the dice button, randomize or fix seeds, set the test image count, and run immediate tests.
+  *Editing the Wide shot type's overrides for a style set, with the workflow's own nodes detected automatically.*
 
-### 2. Style & Workflow Definition
-This card houses the **Style Preset Chooser** and **Style Preset Saver**.
+- **Help from another AI.** Both playgrounds have an AI Toolkit. It copies a ready-made brief (style rules, sample prompts and quotes, or a labelled contact sheet of test renders) to paste into ChatGPT, Claude or another chat model for feedback on style wording, prompt templates or variants. The Prompt-Gen Playground also runs A/B tests of two prompt-template variants on the same passages.
+- **Transcript repair.** The **Source Text** tab can match a folder of EPUBs to volumes by title and replace ASR transcripts with the book's own text, rebuilding word timings as it goes. The previous transcript is backed up and can be reverted.
+- **Project tools.** The tools menu also holds Duplicate project, Scan output folder, Rerun setup wizard, and a cleanup for ComfyUI output files created by the pipeline.
 
-<br>
-<img src="docs/screenshots/styleDefinition.png" alt="Style &amp; Workflow Definition Options" width="450">
-<br>
+## Feedback and support
 
-Use this area to define:
-* **Style Prompt Prefix:** Global styling instructions prepended to every prompt (e.g., medium, core aesthetic parameters).
-* **Style Prompt Suffix:** Global styling instructions appended to every prompt (e.g., lighting, rendering style).
-* **Style Negative Prompt:** Global negative modifiers.
+ABI-Pipeline is a personal project shared as is. If something breaks or does not make sense, open an issue at https://github.com/neshani/ABI-Pipeline/issues. Include what you were doing and any error lines from the console window, since server-side errors are printed there and not in the browser.
 
-### 3. Engine & Workflow Settings (Overrides)
-This panel lets you bind a saved style to a specific ComfyUI workflow and override native node parameters without modifying the underlying workflow file.
+## License
 
-<br>
-<img src="docs/screenshots/workflowOverrides.png" alt="Engine Workflow Overrides Configuration" width="450">
-<br>
-
-* **Runtime Overrides:** The pipeline dynamically discovers key nodes in your API JSON (such as Latent Image size, Sampler parameters, Checkpoints, and LoRAs). Overrides set here are saved with the style preset.
-* **Saving Workflow Defaults:** Clicking the disk icon next to an override updates the raw `.json` workflow file. *Warning: Saving a change to the raw workflow changes it for all styles utilizing that workflow.*
-* **Automatic Trigger Words:** When choosing a LoRA, you can click the palette icon to automatically inject its configured trigger words directly into your prompt prefix. Or you can use the dropdown. Type in the field to filter the dropdown menu.
-
-<br>
-<img src="docs/screenshots/loraChooser.png" alt="Automatic LoRA Selection and Trigger Word Injection" width="450">
-<br>
-
-### 4. AI Toolkit
-The AI Toolkit provides tools to evaluate your generated style combinations with external LLMs.
-
-<br>
-<img src="docs/screenshots/aiToolkit.png" alt="AI Toolkit Utilities" width="450">
-<br>
-
-* **Copy LLM Primer:** Copies detailed instructions explaining your current project objectives to an external chat interface.
-* **Copy Prompt Pack:** Copies the current style rules, active prompts, and associated quotes to analyze.
-* **Generate Contact Sheet:** Clicking the icon on the right automatically compiles your latest playground test renders into a single composite image, allowing you to right-click, copy, and paste the grid directly into ChatGPT or Claude for aesthetic analysis.
-
-<br>
-<img src="docs/screenshots/resultContactSheet.png" alt="AI Toolkit Contact Sheet" width="600">
-<br>
-
-Change the styles and get feedback from an AI to see which style is the best for the books.
-
-<br>
-<img src="docs/screenshots/resultContactSheet2.png" alt="AI Toolkit Contact Sheet 2" width="600">
-<br>
-
-### 5. Image Preview Cards
-Every generated playground image displays in an interactive card. Clicking an image expands a modal showing the scene prompt and target subtitle quote. A dedicated seed button allows you to regenerate that specific card with a new seed.
-
----
-
-## Batch Image Generation
-
-Once your style preset is calibrated and saved, you are ready to render the complete visual sequence for your project.
-
-<br>
-<img src="docs/screenshots/selectStyle.png" alt="Visual Style Preset Selector Dialog" width="500">
-<br>
-
-1. Return to the main project Dashboard.
-2. Click **Choose Style** and select your saved preset.
-3. Click **Render Images**.
-
-<br>
-<img src="docs/screenshots/imageGen.png" alt="Live Rendering and Batch Telemetry" width="600">
-<br>
-
-* **Dynamic Telemetry:** The sidebar displays real-time telemetry, calculating an Estimated Time Remaining (ETA) based on remaining scene count and your hardware's active rendering speed.
-* **Live Feed:** The dashboard displays a live feed of the most recently completed images as they are output from ComfyUI.
-
----
-
-## Proofreading, Approvals, and Selective Regeneration
-
-ABI-Pipeline operates with a human-in-the-loop review process. You can approve or edit scenes during live generation, or complete your review once the batch finishes.
-
-### The Workspace Grid
-Clicking any book in the sidebar opens its dedicated illustration workspace. This page displays a grid of all scenes, visual prompts, and completed images.
-
-* **Interactive Preview:** Clicking any image card launches the detailed approval viewer.
-
-<br>
-<img src="docs/screenshots/imageApproval.png" alt="Detailed Image Approval and Formatting Interface" width="600">
-<br>
-
-* **Keyboard Shortcuts:** For high-speed proofreading, use your keyboard:
-  * Press `A` to approve the image and advance to the next scene.
-  * Press `D` to delete the image if it does not match the scene context.
-  * Press `F` or `S` to navigate manually between cards.
-* **Live Prompt Edits:** If an image fails due to a poorly structured visual prompt, you can edit the text directly in this modal. The edited prompt is saved when you click delete, ensuring the next rendering attempt uses the updated instructions.
-
-### Selective Regeneration
-If you have deleted low-quality images or modified scene prompts, you do not need to rerender the entire book. 
-
-<br>
-<img src="docs/screenshots/regenBatch.png" alt="Workspace Image Review Grid" width="500">
-<br>
-
-Clicking the **Restart Batch / Regen** button tells the pipeline to:
-1. Finish rendering the current active queue item.
-2. Restart the pipeline from the beginning of the volume.
-3. Scan your local files, skipping all existing images.
-4. Selectively regenerate only the missing images.
-
----
-
-## Packaging Assets (The OIS Packager)
-
-Once your book illustrations are rendered and approved, you can package them into unified archives. The pipeline includes a native packaging tool that complies with the [Open Illuminations Standard (OIS)](https://github.com/neshani/open-illuminations-standard). 
-
-This step compiles your sequential images, baked metadata, and timing alignments into optimized `.zip` packages that are instantly recognized by the *Audiobooks Illuminated* players.
-
-### Step 1: Global Pack Configuration
-
-The **Direct OIS Packager Studio** tab provides global configurations to apply across all volumes in your active project.
-
-<br>
-<img src="docs/screenshots/packagerGlobal.png" alt="Global OIS Packager Configurations" width="600">
-<br>
-
-#### Global Metadata & Compression Settings
-* **Global Metadata:** Define the default publisher/author name, website URL, search tags, content rating, and curation flags.
-* **Asset Downscaling & WebP Conversion:** To prevent excessively large output files, the packager can automatically resize images and compress them into the WebP format. Use the sliders to define the maximum width/height resolution (e.g., `1024px`) and the target WebP Quality percentage (e.g., `85%`).
-
-#### Timing Maps & Cover Art Injection
-During the transcription and alignment phases, the pipeline estimates where each quote occurs in the audio file and writes these values to the local `prompts.csv` database. 
-
-Because these timestamps correspond to actual narration, the first scene's quote rarely lands exactly at `00:00:00`. To prevent a blank screen during early-chapter silence or intro sequences, the **Inject audiobook cover art as first index keyframe** option is enabled by default. This compresses the local audiobook cover as `0000_cover.webp` and anchors it dynamically at `00:00:00.00` with smooth zoom transitions until the first narrative scene is reached.
-
-#### Chapter Framing & Animation
-
-* **Keep images bound by chapter:** the timing file still decides when each image starts, except that the first image of every chapter starts at the chapter's own opening instead of its quote's timestamp. This stops a new chapter from holding the previous chapter's picture for the first few minutes, when the story has already moved somewhere else. Chapter openings come from the audiobook's existing chapter timings in the project database.
-* **Animation presets follow the image:** each scene is animated with the preset written for the shape of that frame (square, portrait or landscape) and for the screen the variant targets (portrait phone or landscape desktop). Frame shape is read while images are compressed, so a book with mixed shapes animates each shot for the frame it actually is. Every animated value is also checked against the visible area of the screen, and a pan that would uncover an edge is pulled back toward the centre — so when a zoomed-out preset does leave black bars, they stay equal on opposite edges rather than piling up along one of them.
-
-### Step 2: Pre-Flight Integrity Check
-
-Before packaging begins, the studio runs a validation check on all project volumes in the **Project Volumes Telemetry** panel.
-
-<br>
-<img src="docs/screenshots/packagerPreflight.png" alt="Project Volumes Telemetry Integrity Grid" width="600">
-<br>
-
-The pre-flight interface indicates the status of each book:
-* **Verified (Green):** The book is complete and has all scenes successfully rendered.
-* **Warning (Yellow):** The book is missing scene renders (e.g., only 4 of 388 frames rendered). It is still packageable, but the final package will be incomplete.
-* **Blocked (Grey):** No images have been rendered for this volume. Packaging is blocked, and the volume is unselectable until frames are generated.
-
-### Step 3: Volume Customization & Experience Variants
-
-Expanding any verified book panel opens specific metadata configurations and viewing experience toggles.
-
-<br>
-<img src="docs/screenshots/packagerBook.png" alt="Individual Book Customization Panel" width="600">
-<br>
-
-* **Metadata Overrides:** Customize individual book titles, authors, and version tags.
-* **Bulk Property Application:** If the importer incorrectly parsed metadata fields during setup, click the **Apply** (back-arrow) icon next to the Author field to copy that value across all selected volumes in the batch.
-* **Alternative Experience Variants:** Define which target viewing ratios to compile.
-  * **Include Desktop (Landscape) Variant:** Packages landscape versions of your renders.
-  * **Include Static (No Animation) Variant:** Packages flat images for players with animations disabled.
-
-### Step 4: Compiling and Outputting
-
-Once your metadata, compression thresholds, and variants are configured, verify the selected volumes and run the packaging compiler.
-
-<br>
-<img src="docs/screenshots/packagerPackaged.png" alt="OIS Package Compile Terminal Output" width="600">
-<br>
-
-1. Click the **Build Illumination Packs** button.
-2. The compilation progress is printed in real-time in the terminal output panel, displaying folder exports, manifest creation, and zip archiving progress.
-3. Once completed, the final `illuminations.zip` archive is saved directly inside each respective audiobook’s folder.
-
----
-
-## Playing Your Illuminated Audiobooks
-
-If you use the official desktop player, the application automatically detects, unpacks, and matches the illustrations when you open the audiobook.
-
-<br>
-<img src="docs/screenshots/desktopPlayer.png" alt="Player Settings Experience Selector" width="600">
-<br>
-
-### Setup Tips
-* Keep the compiled `illuminations.zip` file in the same directory as your source audiobook file.
-* Once the player loads, open **Player Settings** and switch your **Illumination Variant** to **Desktop Mode** (or your target mobile portrait ratio) to ensure correct image framing, scaling, and transition animations.
+ABI-Pipeline is released under the Apache 2.0 License. See [LICENSE](LICENSE).

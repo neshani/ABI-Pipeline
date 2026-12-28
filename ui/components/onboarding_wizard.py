@@ -777,13 +777,16 @@ class OnboardingWizard:
                 {
                     "id": "Parakeet ONNX",
                     "title": "Parakeet ONNX (Built-in Engine)",
-                    "desc": "Ultra-fast parallel sequencing. Transcribes ~20 hours in ~5 minutes on GPU. Small footprint.",
+                    "desc": "Ultra-fast parallel sequencing. Transcribes ~20 hours in ~5 minutes on GPU. "
+                            "Downloads ~4.6 GB of model weights, or ~6 GB total on GPU once the "
+                            "~1.3 GB CUDA/ONNX runtime packages are installed.",
                     "icon": "bolt"
                 },
                 {
                     "id": "Whisper",
                     "title": "Faster-Whisper (Backup Engine)",
-                    "desc": "Highly detailed phrase-level timings. Processes sequentially. Larger disk space footprint.",
+                    "desc": "Highly detailed phrase-level timings. Processes sequentially. Smaller download: "
+                            "~0.5 GB of model weights, under 1 GB including Python packages.",
                     "icon": "hourglass_empty"
                 },
                 {
