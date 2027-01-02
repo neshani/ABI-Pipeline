@@ -792,6 +792,19 @@ def render_chunk_size_control(project, ordered_books, refresh, *, disabled=False
         ui.notify(f"Words per shot: {val}.", type="info")
         refresh()
 
+    def handle_chunk_size_blur(e):
+        # Commit on blur, not on every keystroke: refreshing from on_change
+        # rebuilds the panel mid-typing and steals focus from the input.
+        try:
+            val = int(e.sender.value)
+        except (TypeError, ValueError):
+            val = state.playground_chunk_size
+        val = max(50, min(2000, val))
+        if val != state.playground_chunk_size:
+            handle_chunk_size_change(val)
+        elif e.sender.value != val:
+            e.sender.set_value(val)
+
     # The blast radius is real (pipeline_manifest.check refuses a mismatch
     # rather than mixing two coordinate systems), so it is stated here instead
     # of being discovered as a red cell later.
@@ -815,9 +828,9 @@ def render_chunk_size_control(project, ordered_books, refresh, *, disabled=False
             ui.label(helper).classes(
                 'text-[9px] text-slate-500 leading-normal whitespace-normal')
         number_input = ui.number(
-            value=state.playground_chunk_size, min=50, max=2000, step=50,
-            on_change=lambda e: handle_chunk_size_change(e.value)) \
+            value=state.playground_chunk_size, min=50, max=2000, step=50) \
             .classes('w-44 bg-white').props('outlined dense suffix="words"')
+        number_input.on('blur', handle_chunk_size_blur)
         if disabled:
             number_input.disable()
         number_input.tooltip('Words grouped into each shot. Higher numbers make '
